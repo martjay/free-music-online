@@ -58,6 +58,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .manage(ForwarderPortState::default())
+        .manage(ForwarderLocalTokenState::new())
         .manage(DownloadCancelState::default())
         .manage(LyricWindowState::default())
         .invoke_handler(tauri::generate_handler![
@@ -113,6 +114,7 @@ pub fn run() {
             http_request,
             probe_media_url,
             forwarder_get_port,
+            forwarder_get_local_token,
             // Local Music
             local_scan_dir,
             local_parse_meta,

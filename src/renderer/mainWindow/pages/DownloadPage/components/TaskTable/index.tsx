@@ -1,9 +1,17 @@
-import { memo, useRef, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import {
+    memo,
+    useCallback,
+    useRef,
+    type MouseEvent as ReactMouseEvent,
+    type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { Download } from 'lucide-react';
 import { RequestStatus } from '@common/constant';
+import { isMobileApp } from '@common/runtimePlatform';
 import formatFileSize from '@common/formatFileSize';
 import { useColumnWidths } from '@renderer/common/hooks/useColumnWidths';
+import { useLongPressContextMenu } from '@renderer/common/hooks/useLongPressContextMenu';
 import { StatusPlaceholder } from '../../../../components/ui/StatusPlaceholder';
 import { showToast } from '../../../../components/ui/Toast';
 import { showContextMenu } from '../../../../components/ui/ContextMenu/contextMenuManager';
@@ -54,27 +62,35 @@ const TaskRow = memo(function TaskRow({ task }: { task: IDownloadTask }) {
     const isActive = task.status === 'downloading' || task.status === 'paused';
     const errorText = task.status === 'error' ? task.error || t('download.failed') : '';
 
-    const handleContextMenu = (event: ReactMouseEvent) => {
-        event.preventDefault();
-        showContextMenu(
-            'MusicItemMenu',
-            { x: event.clientX, y: event.clientY },
-            {
-                musicItems: [
-                    {
-                        platform: task.platform,
-                        id: task.musicId,
-                        title: task.title,
-                        artist: task.artist,
-                        album: task.album,
-                    } as IMusic.IMusicItem,
-                ],
-            },
-        );
-    };
+    const handleContextMenu = useCallback(
+        (event: ReactMouseEvent) => {
+            event.preventDefault();
+            showContextMenu(
+                'MusicItemMenu',
+                { x: event.clientX, y: event.clientY },
+                {
+                    musicItems: [
+                        {
+                            platform: task.platform,
+                            id: task.musicId,
+                            title: task.title,
+                            artist: task.artist,
+                            album: task.album,
+                        } as IMusic.IMusicItem,
+                    ],
+                    downloadTask: task,
+                },
+            );
+        },
+        [task],
+    );
+
+    const longPressHandlers = useLongPressContextMenu(handleContextMenu, {
+        ignoreInteractiveChildren: true,
+    });
 
     return (
-        <tr className="p-download__row" onContextMenu={handleContextMenu}>
+        <tr className="p-download__row" onContextMenu={handleContextMenu} {...longPressHandlers}>
             <td className="p-download__cell p-download__cell--title">
                 <div className="p-download__title-wrapper">
                     <CopyCell text={task.title}>
@@ -126,6 +142,7 @@ interface TaskTableProps {
 export function TaskTable({ tasks }: TaskTableProps) {
     const { t } = useTranslation();
     const { widths, onResizeStart } = useColumnWidths(QUEUE_LAYOUT_KEY);
+    const mobileLayout = isMobileApp();
 
     const colWidth = (id: string, fallback: string) =>
         widths[id] != null ? `${widths[id]}px` : fallback;
@@ -144,12 +161,21 @@ export function TaskTable({ tasks }: TaskTableProps) {
     return (
         <table className="p-download__table">
             <colgroup>
-                <col data-col="title" style={{ width: colWidth('title', '22%') }} />
-                <col data-col="artist" style={{ width: colWidth('artist', '16%') }} />
+                <col
+                    data-col="title"
+                    style={mobileLayout ? undefined : { width: colWidth('title', '22%') }}
+                />
+                <col
+                    data-col="artist"
+                    style={{ width: mobileLayout ? '22%' : colWidth('artist', '16%') }}
+                />
                 <col data-col="album" style={{ width: colWidth('album', '28%') }} />
                 <col data-col="size" style={{ width: colWidth('size', '96px') }} />
-                <col data-col="status" style={{ width: colWidth('status', '22%') }} />
-                <col data-col="actions" style={{ width: '100px' }} />
+                <col
+                    data-col="status"
+                    style={{ width: mobileLayout ? '28%' : colWidth('status', '22%') }}
+                />
+                <col data-col="actions" style={{ width: mobileLayout ? '80px' : '100px' }} />
             </colgroup>
             <thead>
                 <tr className="p-download__header-row">

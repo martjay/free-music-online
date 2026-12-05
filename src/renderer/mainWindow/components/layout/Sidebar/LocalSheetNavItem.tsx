@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import type { NavigateFunction } from 'react-router';
 import { DEFAULT_FAVORITE_SHEET_ID } from '@infra/musicSheet/common/constant';
 import { showContextMenu } from '../../ui/ContextMenu/contextMenuManager';
+import { useLongPressContextMenu } from '@renderer/common/hooks/useLongPressContextMenu';
 import { localSheetRoute } from '../../../routes';
 import type { ILocalSheetMeta } from '@appTypes/infra/musicSheet';
 
@@ -39,6 +40,10 @@ export default function LocalSheetNavItem({ sheet, pathname, navigate }: LocalSh
         [isFavorite, sheet.id, sheet.title],
     );
 
+    const longPressHandlers = useLongPressContextMenu(handleContextMenu, {
+        disabled: isFavorite,
+    });
+
     const label = isFavorite ? t('media.default_favorite_sheet_name') : sheet.title;
 
     return (
@@ -48,6 +53,7 @@ export default function LocalSheetNavItem({ sheet, pathname, navigate }: LocalSh
             title={label}
             onClick={handleClick}
             onContextMenu={handleContextMenu}
+            {...longPressHandlers}
         >
             <Icon
                 size={16}

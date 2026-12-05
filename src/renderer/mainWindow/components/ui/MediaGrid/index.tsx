@@ -10,6 +10,7 @@ import { Play } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { cn } from '@common/cn';
 import { RequestStatus } from '@common/constant';
+import { useLongPressContextMenu } from '@renderer/common/hooks/useLongPressContextMenu';
 import { Artwork } from '../Artwork';
 import { ListFooter } from '../ListFooter';
 import { StatusPlaceholder } from '../StatusPlaceholder';
@@ -198,6 +199,11 @@ function MediaCardInner<T extends IMediaGridItem>({
         [item, onItemContextMenu],
     );
 
+    const longPressHandlers = useLongPressContextMenu(handleContextMenu, {
+        disabled: !onItemContextMenu,
+        ignoreInteractiveChildren: true,
+    });
+
     const handlePlayClick = useCallback(
         (e: ReactMouseEvent) => {
             e.stopPropagation();
@@ -207,7 +213,12 @@ function MediaCardInner<T extends IMediaGridItem>({
     );
 
     return (
-        <div className="media-card" onClick={handleClick} onContextMenu={handleContextMenu}>
+        <div
+            className="media-card"
+            onClick={handleClick}
+            onContextMenu={handleContextMenu}
+            {...longPressHandlers}
+        >
             <div className="media-card__cover-wrapper">
                 <Artwork
                     src={item.artwork}

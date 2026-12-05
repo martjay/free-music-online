@@ -5,6 +5,8 @@
  * 底层由 Tauri Rust commands 提供。
  */
 import type { IFsUtilMod } from '@appTypes/infra/fsUtil';
+import { isMobileApp } from '@common/runtimePlatform';
+import requestForwarder from '@infra/requestForwarder/renderer';
 import { CONTEXT_BRIDGE_KEY } from './common/constant';
 
 const mod = window[CONTEXT_BRIDGE_KEY as any] as unknown as IFsUtilMod;
@@ -70,6 +72,10 @@ class FsUtilRenderer {
      * 本地文件播放必须走 asset 协议。
      */
     public pathToAssetUrl(filePath: string): string {
+        if (isMobileApp()) {
+            const forwarded = requestForwarder.buildLocalFileUrl(filePath);
+            if (forwarded) return forwarded;
+        }
         const internals = (window as any).__TAURI_INTERNALS__;
         if (internals?.convertFileSrc) {
             try {
@@ -79,6 +85,23 @@ class FsUtilRenderer {
             }
         }
         return `http://asset.localhost/${encodeURIComponent(filePath)}`;
+    }
+
+    /**
+     * 将本地文件路径转为适合当前平台 `<audio>` 播放（含 seek）的 URL。
+     * 移动端等待本地请求转发器就绪后使用 HTTP 206 Range 端点，桌面端保持 asset 协议直连。
+     */
+    public async pathToPlayableUrl(filePath: string): Promise<string> {
+        if (isMobileApp()) {
+            try {
+                await requestForwarder.whenReady();
+                const forwarded = requestForwarder.buildLocalFileUrl(filePath);
+                if (forwarded) return forwarded;
+            } catch {
+                /* 回退到 asset 协议 */
+            }
+        }
+        return this.pathToAssetUrl(filePath);
     }
 
     /**

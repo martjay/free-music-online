@@ -1853,8 +1853,9 @@ class TrackPlayer {
         }
 
         return {
-            // WebView2 禁止页面加载 file:// 资源，本地文件必须走 asset 协议才能播放
-            url: fsUtil.pathToAssetUrl(downloaded.path),
+            // WebView2 禁止页面加载 file:// 资源，桌面端走 asset 协议；
+            // 移动端 WebView 的 asset 协议不支持稳定分段 seek，改走本地代理提供 206 Range 流。
+            url: await fsUtil.pathToPlayableUrl(downloaded.path),
             quality: downloaded.quality,
         };
     }

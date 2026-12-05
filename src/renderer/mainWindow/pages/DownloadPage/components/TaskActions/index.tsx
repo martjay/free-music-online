@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pause, Play, Trash2, RotateCw } from 'lucide-react';
 import downloadManager from '@infra/downloadManager/renderer';
@@ -19,31 +19,48 @@ interface TaskActionsProps {
 export function TaskActions({ task }: TaskActionsProps) {
     const { t } = useTranslation();
 
-    const handlePause = useCallback(() => {
-        downloadManager.pauseTask(task.id);
-    }, [task.id]);
+    const handlePause = useCallback(
+        (e: MouseEvent) => {
+            e.stopPropagation();
+            downloadManager.pauseTask(task.id);
+        },
+        [task.id],
+    );
 
-    const handleResume = useCallback(() => {
-        downloadManager.resumeTask(task.id);
-    }, [task.id]);
+    const handleResume = useCallback(
+        (e: MouseEvent) => {
+            e.stopPropagation();
+            downloadManager.resumeTask(task.id);
+        },
+        [task.id],
+    );
 
-    const handleRetry = useCallback(() => {
-        downloadManager.retryTask(task.id);
-    }, [task.id]);
+    const handleRetry = useCallback(
+        (e: MouseEvent) => {
+            e.stopPropagation();
+            downloadManager.retryTask(task.id);
+        },
+        [task.id],
+    );
 
-    const handleRemove = useCallback(() => {
-        downloadManager.removeTask(task.id);
-        showToast(t('download.task_removed'));
-    }, [task.id, t]);
+    const handleRemove = useCallback(
+        (e: MouseEvent) => {
+            e.stopPropagation();
+            downloadManager.removeTask(task.id);
+            showToast(t('download.task_removed'));
+        },
+        [task.id, t],
+    );
 
     return (
         <div className="p-download__actions">
-            {task.status === 'downloading' && (
+            {(task.status === 'downloading' || task.status === 'pending') && (
                 <button
                     type="button"
                     className="p-download__action-btn"
                     onClick={handlePause}
                     title={t('download.pause')}
+                    aria-label={t('download.pause')}
                 >
                     <Pause size={16} fill="currentColor" />
                 </button>
@@ -54,6 +71,7 @@ export function TaskActions({ task }: TaskActionsProps) {
                     className="p-download__action-btn"
                     onClick={handleResume}
                     title={t('download.resume')}
+                    aria-label={t('download.resume')}
                 >
                     <Play size={16} fill="currentColor" />
                 </button>
@@ -64,6 +82,7 @@ export function TaskActions({ task }: TaskActionsProps) {
                     className="p-download__action-btn"
                     onClick={handleRetry}
                     title={t('download.retry')}
+                    aria-label={t('download.retry')}
                 >
                     <RotateCw size={16} />
                 </button>
@@ -72,6 +91,8 @@ export function TaskActions({ task }: TaskActionsProps) {
                 type="button"
                 className="p-download__action-btn p-download__action-btn--danger"
                 onClick={handleRemove}
+                title={t('common.delete')}
+                aria-label={t('common.delete')}
             >
                 <Trash2 size={16} />
             </button>

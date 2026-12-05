@@ -1,5 +1,13 @@
 // Mobile-only layout. Windows never gets html.is-mobile-app.
 html.is-mobile-app {
+    -webkit-touch-callout: none;
+
+    input,
+    textarea {
+        -webkit-touch-callout: default;
+        user-select: text;
+    }
+
     .l-app-shell__content {
         touch-action: manipulation;
     }
@@ -117,18 +125,29 @@ html.is-mobile-app {
     .p-download__header-cell--size,
     .p-download__cell--size,
     .p-download__table col[data-col='album'],
-    .p-download__table col[data-col='size'] {
+    .p-download__table col[data-col='size'],
+    .p-download__resize {
         display: none;
     }
 
     .p-download__table {
-        table-layout: auto;
+        table-layout: fixed;
         width: 100%;
+    }
+
+    .p-download__header-cell,
+    .p-download__cell {
+        padding: var(--space-2-5) var(--space-2);
     }
 
     .p-download__cell--actions,
     .p-download__header-cell--actions {
-        width: 72px;
+        width: 80px;
+    }
+
+    .p-download__action-btn {
+        width: var(--space-7);
+        height: var(--space-7);
     }
 
     // ── Nested page scroll → one outer scroller ──
@@ -571,8 +590,19 @@ html.is-mobile-app {
         border-radius: 0;
     }
 
+    .l-queue-drawer__item-download,
+    .l-queue-drawer__item-remove {
+        opacity: 1;
+    }
+
     .context-menu {
         max-width: calc(100vw - 16px);
+        max-height: calc(100dvh - 16px);
+    }
+
+    .context-menu__item {
+        min-height: var(--size-control-lg);
+        padding: var(--space-2-5) var(--space-3);
     }
 
     .select__content,

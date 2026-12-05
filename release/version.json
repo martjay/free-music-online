@@ -1,10 +1,9 @@
 {
-    "version": "1.0.59",
+    "version": "1.0.60",
     "changeLog": [
-        "迷你播放器去掉圆角外的暗底，窗口更矮",
-        "歌名超出时滚动显示；专辑名和歌手或歌名相同时不再重复",
-        "迷你播放器可以拖动进度条",
-        "展开主窗口的按钮移到循环模式旁边"
+        "安卓端列表长按弹出右键操作菜单，优化队列抽屉与下载队列交互",
+        "修复安卓端播放已下载歌曲和本地音乐时的卡顿停顿与进度条拖动问题",
+        "新增 GitHub Actions 多平台自动构建与发布（Windows / macOS / Linux / Android）"
     ],
     "download": [
         "https://github.com/martjay/free-music-online/releases/latest"

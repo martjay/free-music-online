@@ -1,5 +1,6 @@
 import { useCallback, type HTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
 import { cn } from '@common/cn';
+import { useLongPressContextMenu } from '@renderer/common/hooks/useLongPressContextMenu';
 import './index.scss';
 
 export interface ThemeCardProps extends Omit<HTMLAttributes<HTMLDivElement>, 'title'> {
@@ -37,8 +38,18 @@ export function ThemeCard({
     footer,
     className,
     onClick,
+    onContextMenu,
+    onTouchStart,
+    onTouchMove,
+    onTouchEnd,
+    onTouchCancel,
     ...rest
 }: ThemeCardProps) {
+    const longPressHandlers = useLongPressContextMenu(onContextMenu, {
+        disabled: !onContextMenu,
+        ignoreInteractiveChildren: true,
+    });
+
     const handleKeyDown = useCallback(
         (e: KeyboardEvent<HTMLDivElement>) => {
             if ((e.key === 'Enter' || e.key === ' ') && onClick) {
@@ -55,7 +66,24 @@ export function ThemeCard({
             role="button"
             tabIndex={0}
             onClick={onClick}
+            onContextMenu={onContextMenu}
             onKeyDown={handleKeyDown}
+            onTouchStart={(e) => {
+                longPressHandlers.onTouchStart(e);
+                onTouchStart?.(e);
+            }}
+            onTouchMove={(e) => {
+                longPressHandlers.onTouchMove(e);
+                onTouchMove?.(e);
+            }}
+            onTouchEnd={(e) => {
+                longPressHandlers.onTouchEnd(e);
+                onTouchEnd?.(e);
+            }}
+            onTouchCancel={(e) => {
+                longPressHandlers.onTouchCancel(e);
+                onTouchCancel?.(e);
+            }}
             {...rest}
         >
             <div className="theme-card__preview">{preview}</div>

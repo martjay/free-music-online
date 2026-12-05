@@ -23,6 +23,7 @@ import { showToast } from '../../components/ui/Toast';
 import Modal from '../../components/ui/Modal';
 import { showModal } from '../../components/ui/Modal/modalManager';
 import { showContextMenu } from '../../components/ui/ContextMenu/contextMenuManager';
+import { useLongPressContextMenu } from '@renderer/common/hooks/useLongPressContextMenu';
 import { Drawer } from '../../components/ui/Drawer';
 import { toggleQueueDrawer } from '../../components/layout/QueueDrawer/queueDrawerState';
 import { MusicSheetHeader } from '../../components/ui/MusicSheetHeader';
@@ -124,6 +125,12 @@ export default function ComponentShowcasePage() {
         e.preventDefault();
         setCtxPos({ x: e.clientX, y: e.clientY });
     }, []);
+    const handleImperativeContextMenu = useCallback((e: MouseEvent) => {
+        e.preventDefault();
+        showContextMenu('ExampleMenu', { x: e.clientX, y: e.clientY }, { itemName: '示例曲目' });
+    }, []);
+    const declarativeLongPress = useLongPressContextMenu(handleContextMenu);
+    const imperativeLongPress = useLongPressContextMenu(handleImperativeContextMenu);
 
     // ── Toggle ──
     const [toggleOn, setToggleOn] = useState(true);
@@ -344,19 +351,14 @@ export default function ComponentShowcasePage() {
                     <div
                         className="p-component-showcase__context-trigger"
                         onContextMenu={handleContextMenu}
+                        {...declarativeLongPress}
                     >
                         声明式 — 右键点击此区域
                     </div>
                     <div
                         className="p-component-showcase__context-trigger"
-                        onContextMenu={(e) => {
-                            e.preventDefault();
-                            showContextMenu(
-                                'ExampleMenu',
-                                { x: e.clientX, y: e.clientY },
-                                { itemName: '示例曲目' },
-                            );
-                        }}
+                        onContextMenu={handleImperativeContextMenu}
+                        {...imperativeLongPress}
                     >
                         命令式 — 右键点击此区域
                     </div>

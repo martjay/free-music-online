@@ -7,6 +7,7 @@
  * - 歌词仅透传 rawLrc，同名 .lrc 文件由 lyricAdapter Step 2 处理
  */
 import { LOCAL_PLUGIN_NAME, SUPPORTED_AUDIO_EXTS } from '@common/constant';
+import { isMobileApp } from '@common/runtimePlatform';
 import { tauriInvoke } from '../../ipc';
 
 // ─── 工具 ───
@@ -39,11 +40,14 @@ function stripExt(name: string): string {
 }
 
 function joinPath(dir: string, name: string): string {
-    return `${dir.replace(/[\\/]+$/, '')}\\${name}`;
+    if (!dir) return name;
+    const sep = dir.includes('\\') ? '\\' : '/';
+    return `${dir.replace(/[\\/]+$/, '')}${sep}${name}`;
 }
 
 /** 将本地路径转为 file:// URL（与上游 localPlugin 的 url 字段保持同构） */
 function pathToFileUrl(filePath: string): string {
+    if (filePath.startsWith('content:')) return filePath;
     const normalized = filePath.replace(/\\/g, '/');
     return `file:///${normalized.startsWith('/') ? normalized.slice(1) : normalized}`;
 }
@@ -51,8 +55,11 @@ function pathToFileUrl(filePath: string): string {
 function fileUrlToPath(fileUrl: string): string | null {
     if (!fileUrl.startsWith('file:')) return null;
     try {
-        const p = decodeURIComponent(fileUrl.replace(/^file:\/\/\/?/, ''));
-        return p ? p.replace(/\//g, '\\') : null;
+        const raw = decodeURIComponent(fileUrl.replace(/^file:\/\//, ''));
+        if (/^\/[a-zA-Z]:/.test(raw)) {
+            return raw.slice(1).replace(/\//g, '\\');
+        }
+        return raw || null;
     } catch {
         return null;
     }
@@ -72,13 +79,30 @@ function toAssetUrl(filePath: string): string {
     return `http://asset.localhost/${encoded}`;
 }
 
-/** 解析 musicItem 的本地路径（localPath 优先，其次 file:/// URL 或裸盘符路径） */
+/** 移动端走本地转发器的 HTTP Range 流，桌面端保持 Tauri asset 协议 */
+async function toPlayableUrl(filePath: string): Promise<string> {
+    if (isMobileApp()) {
+        try {
+            const mod = await import('@infra/requestForwarder/renderer');
+            await mod.default.whenReady();
+            const forwarded = mod.default.buildLocalFileUrl(filePath);
+            if (forwarded) return forwarded;
+        } catch {
+            /* 回退到 asset 协议 */
+        }
+    }
+    return toAssetUrl(filePath);
+}
+
+/** 解析 musicItem 的本地路径（localPath 优先，其次 file:///、content:// 或绝对路径） */
 function resolveLocalPath(musicItem: any): string | null {
     if (musicItem?.localPath) return String(musicItem.localPath);
     const u = musicItem?.url;
     if (typeof u === 'string' && u) {
         if (u.startsWith('file:')) return fileUrlToPath(u);
-        if (/^[a-zA-Z]:[\\/]/.test(u)) return u;
+        if (u.startsWith('content:') || u.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(u)) {
+            return u;
+        }
     }
     return null;
 }
@@ -139,7 +163,7 @@ const localPluginDefine: IPlugin.IPluginInstance = {
         const localPath = resolveLocalPath(musicItem);
         if (!localPath) return null;
         return {
-            url: toAssetUrl(localPath),
+            url: await toPlayableUrl(localPath),
         };
     },
     async getLyric(musicItem) {

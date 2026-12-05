@@ -29,7 +29,11 @@ import {
     Download,
     FolderOpen,
     Ban,
+    Pause,
+    Play,
+    RotateCw,
 } from 'lucide-react';
+import type { IDownloadTask } from '@appTypes/infra/downloadManager';
 
 export interface MusicItemMenuContext {
     /** 单曲或多选的歌曲列表 */
@@ -41,6 +45,8 @@ export interface MusicItemMenuContext {
      *   - 其他 → 用户歌单，显示"从歌单内删除"
      */
     sheetId?: string;
+    /** 若来自下载队列，提供暂停 / 继续 / 重试 / 删除任务操作 */
+    downloadTask?: IDownloadTask;
 }
 
 /** 复制文本到剪贴板并弹出 toast */
@@ -59,7 +65,7 @@ function copyToClipboard(text: string): void {
  *   - 多选：仅显示操作项（批量操作）
  */
 export function MusicItemMenu(ctx: MusicItemMenuContext): ContextMenuEntry[] {
-    const { musicItems, sheetId } = ctx;
+    const { musicItems, sheetId, downloadTask } = ctx;
     const items = Array.isArray(musicItems) ? musicItems : [musicItems];
     const isSingle = items.length === 1;
 
@@ -110,6 +116,50 @@ export function MusicItemMenu(ctx: MusicItemMenuContext): ContextMenuEntry[] {
                 copyToClipboard(songArtist ? `${songTitle} - ${songArtist}` : songTitle);
             },
         });
+    }
+
+    // ── 下载队列任务控制（暂停 / 继续 / 重试 / 删除） ──
+    if (isSingle && downloadTask) {
+        if (downloadTask.status === 'downloading' || downloadTask.status === 'pending') {
+            entries.push({
+                id: 'download-pause',
+                icon: <Pause />,
+                label: i18n.t('download.pause'),
+                onClick: () => {
+                    void downloadManager.pauseTask(downloadTask.id);
+                },
+            });
+        } else if (downloadTask.status === 'paused') {
+            entries.push({
+                id: 'download-resume',
+                icon: <Play />,
+                label: i18n.t('download.resume'),
+                onClick: () => {
+                    void downloadManager.resumeTask(downloadTask.id);
+                },
+            });
+        } else if (downloadTask.status === 'error') {
+            entries.push({
+                id: 'download-retry',
+                icon: <RotateCw />,
+                label: i18n.t('download.retry'),
+                onClick: () => {
+                    void downloadManager.retryTask(downloadTask.id);
+                },
+            });
+        }
+
+        entries.push({
+            id: 'download-remove-task',
+            icon: <Trash2 />,
+            label: i18n.t('common.delete'),
+            danger: true,
+            onClick: () => {
+                void downloadManager.removeTask(downloadTask.id);
+                showToast(i18n.t('download.task_removed'));
+            },
+        });
+        entries.push({ type: 'separator' });
     }
 
     // 直播电台只保留队列相关操作，避免误触收藏、下载或歌曲元数据功能。
@@ -346,8 +396,8 @@ export function MusicItemMenu(ctx: MusicItemMenuContext): ContextMenuEntry[] {
         }
     }
 
-    // ── 下载（全部已下载时隐藏，部分已下载时过滤） ──
-    {
+    // ── 下载（全部已下载或本身已在下载队列中时隐藏，部分已下载时过滤） ──
+    if (!downloadTask) {
         const notDownloaded = items.filter(
             (item) =>
                 downloadManager.isDownloaded(item) === null && item.platform !== LOCAL_PLUGIN_NAME,

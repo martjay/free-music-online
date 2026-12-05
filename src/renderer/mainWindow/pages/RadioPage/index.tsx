@@ -45,6 +45,7 @@ import musicSheet, { useRadioFavorites, useRadioIsFavorite } from '@infra/musicS
 import { useCurrentThemePack } from '@infra/themepack/renderer';
 import { isMobileApp } from '@common/runtimePlatform';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
+import { useLongPressContextMenu } from '@renderer/common/hooks/useLongPressContextMenu';
 import { RoutePaths } from '../../routes';
 import { A } from '../../components/ui/A';
 import RadioScene, { type IRadioSceneHandle } from './components/RadioScene';
@@ -580,6 +581,17 @@ export default function RadioPage() {
 
     const mobile = isMobileApp();
 
+    const handleProxyContextMenu = useCallback(
+        (event: { preventDefault: () => void }) => {
+            event.preventDefault();
+            setProxyDraft(radioProxy.customUrl);
+            setProxyError(false);
+            setProxyDialogOpen(true);
+        },
+        [radioProxy.customUrl],
+    );
+    const proxyLongPressHandlers = useLongPressContextMenu(handleProxyContextMenu);
+
     return (
         <div className={`p-radio-explorer${mobile ? ' p-radio-explorer--mobile' : ''}`}>
             {mobile ? (
@@ -683,12 +695,8 @@ export default function RadioPage() {
                                     radioProxy.mode === 'direct' ? 'system' : 'direct',
                                 );
                             }}
-                            onContextMenu={(event) => {
-                                event.preventDefault();
-                                setProxyDraft(radioProxy.customUrl);
-                                setProxyError(false);
-                                setProxyDialogOpen(true);
-                            }}
+                            onContextMenu={handleProxyContextMenu}
+                            {...proxyLongPressHandlers}
                         >
                             <Waypoints size={16} />
                         </button>

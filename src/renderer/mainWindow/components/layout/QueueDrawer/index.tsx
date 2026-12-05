@@ -15,6 +15,8 @@ import { useAtomValue } from 'jotai/react';
 import { Virtuoso } from 'react-virtuoso';
 import { X, Play, ListMusic } from 'lucide-react';
 import { cn } from '@common/cn';
+import { isMobileApp } from '@common/runtimePlatform';
+import { useLongPressContextMenu } from '@renderer/common/hooks/useLongPressContextMenu';
 import { shortPlatformName } from '@infra/pluginManager/common/pluginIdentity';
 import { isSameMedia } from '@common/mediaKey';
 import { isRadioBrowserMedia } from '@common/radioBrowser';
@@ -81,6 +83,13 @@ const QueueItemRow = React.memo(function QueueItemRow({
         [onRemove, item],
     );
 
+    const longPressHandlers = useLongPressContextMenu(handleContextMenu, {
+        disabled: isRadioBrowserMedia(item),
+        ignoreInteractiveChildren: true,
+    });
+
+    const mobile = isMobileApp();
+
     const handleKeyDown = useCallback(
         (e: React.KeyboardEvent) => {
             if (e.key === 'Enter' || e.key === ' ') {
@@ -98,9 +107,11 @@ const QueueItemRow = React.memo(function QueueItemRow({
         <div
             className={cn('l-queue-drawer__item', isActive && 'is-active')}
             style={{ height: ITEM_HEIGHT }}
+            onClick={mobile ? handlePlayClick : undefined}
             onDoubleClick={handleDoubleClick}
             onContextMenu={handleContextMenu}
             onKeyDown={handleKeyDown}
+            {...longPressHandlers}
             tabIndex={0}
             role="option"
             aria-selected={isActive}

@@ -256,6 +256,13 @@ export function registerCommonBridges(): void {
                 return null;
             }
         },
+        getLocalToken: async () => {
+            try {
+                return await tauriInvoke<string | null>('forwarder_get_local_token');
+            } catch {
+                return null;
+            }
+        },
         onPortChanged: (callback: (port: number | null) => void) => {
             let unlistenFn: (() => void) | null = null;
             tauriListen<number | null>('forwarder-port-changed', (p) => {

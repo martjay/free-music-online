@@ -6,6 +6,7 @@ import React, {
     useState,
     type ReactNode,
     type MouseEvent as ReactMouseEvent,
+    type TouchEvent as ReactTouchEvent,
 } from 'react';
 import { TableVirtuoso, type TableVirtuosoHandle } from 'react-virtuoso';
 import {
@@ -38,6 +39,10 @@ import { useColumnWidths } from '@renderer/common/hooks/useColumnWidths';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import { shortPlatformName } from '@infra/pluginManager/common/pluginIdentity';
 import { isMobileApp } from '@common/runtimePlatform';
+import {
+    createLongPressController,
+    type LongPressController,
+} from '@renderer/common/hooks/useLongPressContextMenu';
 import { AlbumLink, ArtistLinks } from './MediaLinks';
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -213,6 +218,10 @@ interface DraggableTableRowProps {
     onClick: (e: ReactMouseEvent) => void;
     onDoubleClick: () => void;
     onContextMenu: (e: ReactMouseEvent) => void;
+    onTouchStart?: (e: ReactTouchEvent<HTMLTableRowElement>) => void;
+    onTouchMove?: (e: ReactTouchEvent<HTMLTableRowElement>) => void;
+    onTouchEnd?: (e: ReactTouchEvent<HTMLTableRowElement>) => void;
+    onTouchCancel?: (e: ReactTouchEvent<HTMLTableRowElement>) => void;
     className?: string;
     style?: React.CSSProperties;
     children?: ReactNode;
@@ -230,6 +239,10 @@ const DraggableTableRow = React.memo(
         onClick,
         onDoubleClick,
         onContextMenu,
+        onTouchStart,
+        onTouchMove,
+        onTouchEnd,
+        onTouchCancel,
         className: externalClassName,
         style: externalStyle,
         children,
@@ -268,6 +281,10 @@ const DraggableTableRow = React.memo(
                 onClick={onClick}
                 onDoubleClick={onDoubleClick}
                 onContextMenu={onContextMenu}
+                onTouchStart={onTouchStart}
+                onTouchMove={onTouchMove}
+                onTouchEnd={onTouchEnd}
+                onTouchCancel={onTouchCancel}
             >
                 {children}
             </tr>
@@ -360,6 +377,11 @@ export function SongTable({
     const { t } = useTranslation();
     const { widths: savedWidths, onResizeStart } = useColumnWidths(columnLayoutKey ?? '');
     const copyTimerRef = useRef<number | null>(null);
+    const longPressRef = useRef<LongPressController | null>(null);
+    if (!longPressRef.current) {
+        longPressRef.current = createLongPressController();
+    }
+    useEffect(() => () => longPressRef.current?.cancel(), []);
     const currentMusic = useCurrentMusic();
     const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
     const virtuosoRef = useRef<TableVirtuosoHandle>(null);
@@ -713,6 +735,7 @@ export function SongTable({
 
     const handleDragStart = useCallback(
         (event: DragStartEvent) => {
+            longPressRef.current?.cancel();
             const activeId = String(event.active.id);
             setActiveDragId(activeId);
 
@@ -928,6 +951,34 @@ export function SongTable({
             };
             const onCtxMenu = (e: ReactMouseEvent) =>
                 handleRowContextMenuRef.current(item, index, e);
+            const onTouchStart = (e: ReactTouchEvent<HTMLTableRowElement>) => {
+                if (!externalOnRowContextMenuRef.current) return;
+                longPressRef.current?.start(
+                    e,
+                    (synthEvent) => {
+                        const list = dataRef.current;
+                        let resolvedIndex = list.findIndex(
+                            (d) => d.id === item.id && d.platform === item.platform,
+                        );
+                        if (resolvedIndex < 0) {
+                            resolvedIndex = list.findIndex((d) => d.id === item.id);
+                        }
+                        if (resolvedIndex < 0) resolvedIndex = index;
+                        const resolvedItem = list[resolvedIndex] ?? item;
+                        handleRowContextMenuRef.current(resolvedItem, resolvedIndex, synthEvent);
+                    },
+                    { ignoreInteractiveChildren: true },
+                );
+            };
+            const onTouchMove = (e: ReactTouchEvent<HTMLTableRowElement>) => {
+                longPressRef.current?.move(e);
+            };
+            const onTouchEnd = () => {
+                longPressRef.current?.cancel();
+            };
+            const onTouchCancel = () => {
+                longPressRef.current?.cancel();
+            };
 
             if (enableDragSort) {
                 // 多选拖拽中，被拖拽的其他选中项显示为 ghost
@@ -950,6 +1001,10 @@ export function SongTable({
                         onClick={onClick}
                         onDoubleClick={onDblClick}
                         onContextMenu={onCtxMenu}
+                        onTouchStart={onTouchStart}
+                        onTouchMove={onTouchMove}
+                        onTouchEnd={onTouchEnd}
+                        onTouchCancel={onTouchCancel}
                     />
                 );
             }
@@ -967,6 +1022,10 @@ export function SongTable({
                     onClick={onClick}
                     onDoubleClick={onDblClick}
                     onContextMenu={onCtxMenu}
+                    onTouchStart={onTouchStart}
+                    onTouchMove={onTouchMove}
+                    onTouchEnd={onTouchEnd}
+                    onTouchCancel={onTouchCancel}
                 />
             );
         };

@@ -16,6 +16,8 @@
     z-index: var(--z-popover);
     min-width: 220px;
     max-width: 320px;
+    max-height: calc(100dvh - 16px);
+    overflow-y: auto;
     background: var(--color-bg-popover);
     backdrop-filter: blur(var(--blur-lg));
     border: 1px solid var(--color-border-default);
@@ -48,7 +50,8 @@
         white-space: nowrap;
         user-select: none;
 
-        &:hover:not(.is-disabled) {
+        &:hover:not(.is-disabled),
+        &:active:not(.is-disabled) {
             background: var(--color-fill-brand);
             color: var(--color-text-on-brand);
 
@@ -59,7 +62,8 @@
 
         // ── 危险项 ──
         &--danger {
-            &:hover:not(.is-disabled) {
+            &:hover:not(.is-disabled),
+            &:active:not(.is-disabled) {
                 background: var(--color-status-danger-bg);
                 color: var(--color-status-danger-text);
 

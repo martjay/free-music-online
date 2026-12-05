@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { cn } from '@common/cn';
 import './index.scss';
 
@@ -105,49 +105,54 @@ function ContextMenu({ visible, position, items, children, onClose, className }:
     const menuRef = useRef<HTMLDivElement>(null);
     const [adjustedPos, setAdjustedPos] = useState(position);
 
-    // ── 位置调整（边缘检测） ──
-    useEffect(() => {
+    // ── 位置调整（边缘检测，避免首帧闪烁） ──
+    useLayoutEffect(() => {
         if (!visible) return;
+        const el = menuRef.current;
+        if (!el) {
+            setAdjustedPos(position);
+            return;
+        }
+
+        const rect = el.getBoundingClientRect();
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const margin = 8;
 
         let x = position.x;
         let y = position.y;
+        if (x + rect.width > vw - margin) x = vw - rect.width - margin;
+        if (y + rect.height > vh - margin) y = vh - rect.height - margin;
+        if (x < margin) x = margin;
+        if (y < margin) y = margin;
 
-        // 延迟一帧读取实际尺寸
-        requestAnimationFrame(() => {
-            if (!menuRef.current) return;
-            const rect = menuRef.current.getBoundingClientRect();
-            const vw = window.innerWidth;
-            const vh = window.innerHeight;
-
-            if (x + rect.width > vw) x = vw - rect.width - 4;
-            if (y + rect.height > vh) y = vh - rect.height - 4;
-            if (x < 4) x = 4;
-            if (y < 4) y = 4;
-
-            setAdjustedPos({ x, y });
-        });
-    }, [visible, position]);
+        setAdjustedPos({ x, y });
+    }, [visible, position, items, children]);
 
     // ── 点击外部 / 滚动 → 关闭 ──
     useEffect(() => {
         if (!visible) return;
 
-        const handleClickOutside = (e: globalThis.MouseEvent) => {
+        // 用 pointerdown 而非 mousedown，避免移动端长按抬手合成事件误触关闭
+        const handleClickOutside = (e: PointerEvent) => {
             if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
                 onClose?.();
             }
         };
 
-        const handleScroll = () => {
+        const handleScroll = (e: Event) => {
+            if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) {
+                return;
+            }
             onClose?.();
         };
 
         // 使用 capture 确保在目标元素的 click 之前触发
-        document.addEventListener('mousedown', handleClickOutside, true);
+        document.addEventListener('pointerdown', handleClickOutside, true);
         document.addEventListener('scroll', handleScroll, true);
 
         return () => {
-            document.removeEventListener('mousedown', handleClickOutside, true);
+            document.removeEventListener('pointerdown', handleClickOutside, true);
             document.removeEventListener('scroll', handleScroll, true);
         };
     }, [visible, onClose]);

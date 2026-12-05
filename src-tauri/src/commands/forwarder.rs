@@ -1,21 +1,43 @@
 // 本地请求转发代理，保持前端 requestForwarder 的 URL 契约。
 //
-// 契约：GET http://127.0.0.1:<port>/?url=<encoded>&headers=<JSON encoded>
-//   - url 与 headers 均为 x-www-form-urlencoded 编码（URLSearchParams.toString()），
-//     其中空格被编码为 '+'，需要先还原为空格再做 percent-decode。
-//   - 支持透传 Range 请求头（206 分段响应），供音频元素 seek 使用。
-// 安全：仅监听 127.0.0.1，不暴露公网。
+// 契约：
+// - 远程代理：GET http://127.0.0.1:<port>/?url=<encoded>&headers=<JSON encoded>
+//   url 与 headers 均为 x-www-form-urlencoded 编码（URLSearchParams.toString()），
+//   其中空格被编码为 '+'，需要先还原为空格再做 percent-decode。
+// - 本地音频：GET/HEAD http://127.0.0.1:<port>/local?path=<encoded>&token=<token>
+//   供移动端 WebView 绕过 asset 协议无法稳定处理 206 Range seek 的限制。
+// 安全：仅监听 127.0.0.1，且 /local 端点校验进程级随机 token 与音频扩展名白名单。
 
+use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
+use std::fs::File;
+use std::hash::{BuildHasher, Hasher};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
-use std::sync::atomic::{AtomicU16, Ordering};
-use std::time::Duration;
+use std::path::Path;
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager};
 
 /// 代理端口状态（0 表示未启动）
 #[derive(Default)]
 pub struct ForwarderPortState(pub AtomicU16);
+
+/// 本地文件端点访问令牌状态（每进程随机生成）
+pub struct ForwarderLocalTokenState(pub String);
+
+impl Default for ForwarderLocalTokenState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ForwarderLocalTokenState {
+    pub fn new() -> Self {
+        Self(generate_local_token())
+    }
+}
 
 #[tauri::command]
 pub fn forwarder_get_port(state: tauri::State<'_, ForwarderPortState>) -> Option<u16> {
@@ -27,8 +49,44 @@ pub fn forwarder_get_port(state: tauri::State<'_, ForwarderPortState>) -> Option
     }
 }
 
+#[tauri::command]
+pub fn forwarder_get_local_token(state: tauri::State<'_, ForwarderLocalTokenState>) -> String {
+    state.0.clone()
+}
+
+fn generate_local_token() -> String {
+    #[cfg(unix)]
+    {
+        if let Ok(mut urandom) = File::open("/dev/urandom") {
+            let mut bytes = [0u8; 16];
+            if urandom.read_exact(&mut bytes).is_ok() {
+                return bytes.iter().map(|b| format!("{b:02x}")).collect();
+            }
+        }
+    }
+
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut h1 = RandomState::new().build_hasher();
+    h1.write_u64(nanos);
+    h1.write_u32(std::process::id());
+    let mut h2 = RandomState::new().build_hasher();
+    h2.write_u64(seq);
+    h2.write_usize(&seq as *const u64 as usize);
+    format!("{:016x}{:016x}", h1.finish(), h2.finish())
+}
+
 /// 启动代理服务器（独立线程），端口写入 state 并广播 forwarder-port-changed。
 pub fn init_forwarder(app: AppHandle) {
+    let local_token = app
+        .try_state::<ForwarderLocalTokenState>()
+        .map(|s| s.0.clone())
+        .unwrap_or_else(generate_local_token);
+
     std::thread::spawn(move || {
         let server = match tiny_http::Server::http("127.0.0.1:0") {
             Ok(server) => server,
@@ -51,8 +109,9 @@ pub fn init_forwarder(app: AppHandle) {
 
         for request in server.incoming_requests() {
             let app = app.clone();
+            let token = local_token.clone();
             std::thread::spawn(move || {
-                handle_request(request, app);
+                handle_request(request, app, &token);
             });
         }
     });
@@ -125,9 +184,20 @@ fn resolve_public_target(url: &reqwest::Url) -> Option<(String, Option<SocketAdd
     Some((normalized, addresses.into_iter().next()))
 }
 
-fn handle_request(request: tiny_http::Request, _app: AppHandle) {
+fn handle_request(request: tiny_http::Request, _app: AppHandle, expected_token: &str) {
     let raw_url = request.url().to_string();
-    let query = raw_url.split_once('?').map(|(_, q)| q).unwrap_or("");
+    let (req_path, query) = raw_url.split_once('?').unwrap_or((raw_url.as_str(), ""));
+
+    if matches!(request.method(), tiny_http::Method::Options) {
+        respond_preflight(request);
+        return;
+    }
+
+    if req_path == "/local" {
+        handle_local_file_request(request, Some(&_app), query, expected_token);
+        return;
+    }
+
     let params = parse_query(query);
 
     let Some(target_url) = params.get("url").cloned().filter(|u| !u.is_empty()) else {
@@ -254,7 +324,8 @@ fn handle_request(request: tiny_http::Request, _app: AppHandle) {
         response,
         content_length.map(|len| len as usize),
         None,
-    );
+    )
+    .with_chunked_threshold(usize::MAX);
     let _ = request.respond(tiny_response);
 }
 
@@ -325,4 +396,530 @@ fn percent_decode(input: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+fn respond_preflight(request: tiny_http::Request) {
+    let mut response = tiny_http::Response::empty(tiny_http::StatusCode(204));
+    for (name, value) in [
+        ("Access-Control-Allow-Origin", "*"),
+        ("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS"),
+        ("Access-Control-Allow-Headers", "Range"),
+        (
+            "Access-Control-Expose-Headers",
+            "Content-Range, Accept-Ranges, Content-Length",
+        ),
+    ] {
+        if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
+            response = response.with_header(header);
+        }
+    }
+    let _ = request.respond(response);
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn audio_mime_for_path(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "mp3" => Some("audio/mpeg"),
+        "m4a" | "mp4" | "m4b" | "m4s" => Some("audio/mp4"),
+        "flac" => Some("audio/flac"),
+        "wav" => Some("audio/wav"),
+        "ogg" => Some("audio/ogg"),
+        "opus" => Some("audio/opus"),
+        "aac" => Some("audio/aac"),
+        "wma" => Some("audio/x-ms-wma"),
+        "ape" => Some("audio/x-ape"),
+        "alac" => Some("audio/alac"),
+        "aiff" | "aif" => Some("audio/aiff"),
+        "webm" => Some("audio/webm"),
+        "caf" => Some("audio/x-caf"),
+        _ => None,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ParsedByteRange {
+    Full,
+    Single { start: u64, end: u64 },
+    Unsatisfiable,
+}
+
+fn parse_byte_range(header_value: &str, file_len: u64) -> ParsedByteRange {
+    let trimmed = header_value.trim();
+    let Some(prefix_rest) = trimmed.get(..6).filter(|p| p.eq_ignore_ascii_case("bytes=")) else {
+        return ParsedByteRange::Full;
+    };
+    let _ = prefix_rest;
+    let spec = trimmed[6..].trim();
+    // 仅处理单个字节段，多段 Range 按 RFC 回退完整 200 响应
+    if spec.is_empty() || spec.contains(',') {
+        return ParsedByteRange::Full;
+    }
+    let Some((start_raw, end_raw)) = spec.split_once('-') else {
+        return ParsedByteRange::Full;
+    };
+    let start_str = start_raw.trim();
+    let end_str = end_raw.trim();
+
+    if start_str.is_empty() {
+        let Ok(suffix) = end_str.parse::<u64>() else {
+            return ParsedByteRange::Full;
+        };
+        if suffix == 0 || file_len == 0 {
+            return ParsedByteRange::Unsatisfiable;
+        }
+        let start = file_len.saturating_sub(suffix);
+        return ParsedByteRange::Single {
+            start,
+            end: file_len - 1,
+        };
+    }
+
+    let Ok(start) = start_str.parse::<u64>() else {
+        return ParsedByteRange::Full;
+    };
+    if start >= file_len {
+        return ParsedByteRange::Unsatisfiable;
+    }
+    if end_str.is_empty() {
+        return ParsedByteRange::Single {
+            start,
+            end: file_len - 1,
+        };
+    }
+    let Ok(raw_end) = end_str.parse::<u64>() else {
+        return ParsedByteRange::Full;
+    };
+    if raw_end < start {
+        return ParsedByteRange::Full;
+    }
+    ParsedByteRange::Single {
+        start,
+        end: raw_end.min(file_len - 1),
+    }
+}
+
+fn push_header(headers: &mut Vec<tiny_http::Header>, name: &str, value: &str) {
+    if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
+        headers.push(header);
+    }
+}
+
+fn normalize_local_path_input(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix("file://") {
+        let stripped = rest.strip_prefix("localhost").unwrap_or(rest);
+        let decoded = percent_decode(stripped);
+        let bytes = decoded.as_bytes();
+        // Windows file:///C:/... 去掉盘符前多余的 '/'
+        if bytes.len() >= 3
+            && bytes[0] == b'/'
+            && bytes[1].is_ascii_alphabetic()
+            && bytes[2] == b':'
+        {
+            return decoded[1..].to_string();
+        }
+        return decoded;
+    }
+    raw.to_string()
+}
+
+#[cfg(mobile)]
+fn detect_audio_mime_from_magic(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"ID3") {
+        return Some("audio/mpeg");
+    }
+    if bytes.starts_with(b"fLaC") {
+        return Some("audio/flac");
+    }
+    if bytes.starts_with(b"OggS") {
+        return Some("audio/ogg");
+    }
+    if bytes.starts_with(b"MAC ") {
+        return Some("audio/x-ape");
+    }
+    if bytes.starts_with(b"\x30\x26\xb2\x75\x8e\x66\xcf\x11") {
+        return Some("audio/x-ms-wma");
+    }
+    if bytes.starts_with(b"\x1a\x45\xdf\xa3") {
+        return Some("audio/webm");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        return Some("audio/wav");
+    }
+    if bytes.len() >= 12
+        && &bytes[0..4] == b"FORM"
+        && (&bytes[8..12] == b"AIFF" || &bytes[8..12] == b"AIFC")
+    {
+        return Some("audio/aiff");
+    }
+    if bytes.len() >= 8 && &bytes[4..8] == b"ftyp" {
+        return Some("audio/mp4");
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0 {
+        return if (bytes[1] & 0x06) == 0 {
+            Some("audio/aac")
+        } else {
+            Some("audio/mpeg")
+        };
+    }
+    None
+}
+
+fn open_local_audio_file(
+    app: Option<&AppHandle>,
+    raw_path: &str,
+) -> Result<(File, &'static str), (u16, String)> {
+    #[cfg(mobile)]
+    if raw_path.starts_with("content:") {
+        use tauri_plugin_fs::{FilePath, FsExt, OpenOptions as PluginOpenOptions};
+
+        let app = app.ok_or_else(|| (500u16, "app handle unavailable".to_string()))?;
+        let parsed: FilePath = raw_path
+            .parse()
+            .map_err(|e| (400u16, format!("invalid content uri: {e}")))?;
+        let mut opts = PluginOpenOptions::new();
+        opts.read(true);
+        let mut file = app.fs().open(parsed, opts).map_err(|err| {
+            let status = if err.kind() == std::io::ErrorKind::NotFound {
+                404
+            } else {
+                500
+            };
+            (status, format!("failed to open content uri: {err}"))
+        })?;
+        let mut magic = [0u8; 64];
+        let n = file
+            .read(&mut magic)
+            .map_err(|err| (500u16, format!("failed to probe content uri: {err}")))?;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|err| (500u16, format!("failed to seek content uri: {err}")))?;
+        let mime = detect_audio_mime_from_magic(&magic[..n])
+            .or_else(|| audio_mime_for_path(Path::new(raw_path)))
+            .ok_or_else(|| (403u16, "unsupported audio file type".to_string()))?;
+        return Ok((file, mime));
+    }
+
+    #[cfg(not(mobile))]
+    let _ = app;
+
+    let normalized = normalize_local_path_input(raw_path);
+    let path = Path::new(&normalized);
+    let mime = audio_mime_for_path(path)
+        .ok_or_else(|| (403u16, "unsupported audio file type".to_string()))?;
+
+    let file = File::open(path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            (404u16, "file not found".to_string())
+        } else {
+            (500u16, format!("failed to open file: {err}"))
+        }
+    })?;
+    Ok((file, mime))
+}
+
+fn handle_local_file_request(
+    request: tiny_http::Request,
+    app: Option<&AppHandle>,
+    query: &str,
+    expected_token: &str,
+) {
+    let is_head = match request.method() {
+        tiny_http::Method::Get => false,
+        tiny_http::Method::Head => true,
+        _ => {
+            respond_plain(request, 405, "method not allowed");
+            return;
+        }
+    };
+
+    let params = parse_query(query);
+    let Some(token) = params.get("token").filter(|t| !t.is_empty()) else {
+        respond_plain(request, 403, "missing token");
+        return;
+    };
+    if expected_token.is_empty() || !constant_time_eq(token.as_bytes(), expected_token.as_bytes()) {
+        respond_plain(request, 403, "invalid token");
+        return;
+    }
+
+    let Some(raw_path) = params.get("path").filter(|p| !p.is_empty()) else {
+        respond_plain(request, 400, "missing path parameter");
+        return;
+    };
+
+    let (mut file, mime) = match open_local_audio_file(app, raw_path) {
+        Ok(opened) => opened,
+        Err((status, msg)) => {
+            respond_plain(request, status, &msg);
+            return;
+        }
+    };
+
+    let metadata = match file.metadata() {
+        Ok(meta) => meta,
+        Err(err) => {
+            respond_plain(request, 500, &format!("failed to read metadata: {err}"));
+            return;
+        }
+    };
+    if !raw_path.starts_with("content:") && !metadata.is_file() {
+        respond_plain(request, 403, "target path is not a file");
+        return;
+    }
+    let file_len = metadata.len();
+
+    let range_header = request
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Range"))
+        .map(|h| h.value.as_str().to_string());
+    let parsed_range = match range_header.as_deref() {
+        Some(value) => parse_byte_range(value, file_len),
+        None => ParsedByteRange::Full,
+    };
+
+    if parsed_range == ParsedByteRange::Unsatisfiable {
+        let mut headers = Vec::new();
+        push_header(&mut headers, "Access-Control-Allow-Origin", "*");
+        push_header(&mut headers, "Accept-Ranges", "bytes");
+        push_header(&mut headers, "Content-Range", &format!("bytes */{file_len}"));
+        let resp = tiny_http::Response::new(
+            tiny_http::StatusCode(416),
+            headers,
+            std::io::empty(),
+            Some(0),
+            None,
+        )
+        .with_chunked_threshold(usize::MAX);
+        let _ = request.respond(resp);
+        return;
+    }
+
+    let (status, start, slice_len, content_range) = match parsed_range {
+        ParsedByteRange::Single { start, end } => {
+            let len = end - start + 1;
+            (206u16, start, len, Some(format!("bytes {start}-{end}/{file_len}")))
+        }
+        ParsedByteRange::Full | ParsedByteRange::Unsatisfiable => (200u16, 0, file_len, None),
+    };
+
+    let mut headers = Vec::new();
+    push_header(&mut headers, "Access-Control-Allow-Origin", "*");
+    push_header(
+        &mut headers,
+        "Access-Control-Expose-Headers",
+        "Content-Range, Accept-Ranges, Content-Length",
+    );
+    push_header(&mut headers, "Accept-Ranges", "bytes");
+    push_header(&mut headers, "Content-Type", mime);
+    if let Some(cr) = content_range {
+        push_header(&mut headers, "Content-Range", &cr);
+    }
+
+    if is_head {
+        let resp = tiny_http::Response::new(
+            tiny_http::StatusCode(status),
+            headers,
+            std::io::empty(),
+            usize::try_from(slice_len).ok(),
+            None,
+        )
+        .with_chunked_threshold(usize::MAX);
+        let _ = request.respond(resp);
+        return;
+    }
+
+    if start > 0 {
+        if let Err(err) = file.seek(SeekFrom::Start(start)) {
+            respond_plain(request, 500, &format!("failed to seek file: {err}"));
+            return;
+        }
+    }
+
+    let reader = BufReader::with_capacity(64 * 1024, file.take(slice_len));
+    let tiny_response = tiny_http::Response::new(
+        tiny_http::StatusCode(status),
+        headers,
+        reader,
+        usize::try_from(slice_len).ok(),
+        None,
+    )
+    .with_chunked_threshold(usize::MAX);
+    let _ = request.respond(tiny_response);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn parse_byte_range_handles_standard_and_edge_cases() {
+        assert_eq!(
+            parse_byte_range("bytes=0-9", 100),
+            ParsedByteRange::Single { start: 0, end: 9 }
+        );
+        assert_eq!(
+            parse_byte_range("bytes=25-", 100),
+            ParsedByteRange::Single { start: 25, end: 99 }
+        );
+        assert_eq!(
+            parse_byte_range("bytes=-16", 100),
+            ParsedByteRange::Single { start: 84, end: 99 }
+        );
+        assert_eq!(
+            parse_byte_range("bytes=50-500", 100),
+            ParsedByteRange::Single { start: 50, end: 99 }
+        );
+        assert_eq!(parse_byte_range("bytes=100-", 100), ParsedByteRange::Unsatisfiable);
+        assert_eq!(parse_byte_range("bytes=-0", 100), ParsedByteRange::Unsatisfiable);
+        assert_eq!(parse_byte_range("bytes=0-0", 0), ParsedByteRange::Unsatisfiable);
+        assert_eq!(parse_byte_range("bytes=0-1, 4-5", 100), ParsedByteRange::Full);
+        assert_eq!(parse_byte_range("items=0-5", 100), ParsedByteRange::Full);
+    }
+
+    #[test]
+    fn audio_mime_whitelist_allows_audio_and_rejects_other_files() {
+        assert_eq!(audio_mime_for_path(Path::new("/tmp/song.MP3")), Some("audio/mpeg"));
+        assert_eq!(audio_mime_for_path(Path::new("a/b/c.flac")), Some("audio/flac"));
+        assert_eq!(audio_mime_for_path(Path::new("track.m4a")), Some("audio/mp4"));
+        assert_eq!(audio_mime_for_path(Path::new("secret.json")), None);
+        assert_eq!(audio_mime_for_path(Path::new("keystore.jks")), None);
+    }
+
+    #[test]
+    fn local_file_endpoint_serves_range_206_and_enforces_token() {
+        let server = tiny_http::Server::http("127.0.0.1:0").expect("bind test server");
+        let port = server.server_addr().to_ip().unwrap().port();
+        let token = "test-secret-token";
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_audio = std::env::temp_dir().join(format!("anhe_range_test_{unique}.mp3"));
+        let temp_large = std::env::temp_dir().join(format!("anhe_range_large_{unique}.mp3"));
+        let temp_txt = std::env::temp_dir().join(format!("anhe_range_test_{unique}.txt"));
+        let large_bytes = vec![0x41u8; 40_000];
+        {
+            let mut f = File::create(&temp_audio).expect("create temp audio");
+            f.write_all(b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+                .expect("write test bytes");
+            let mut lf = File::create(&temp_large).expect("create large audio");
+            lf.write_all(&large_bytes).expect("write large bytes");
+            let mut txt = File::create(&temp_txt).expect("create temp txt");
+            txt.write_all(b"secret").expect("write txt");
+        }
+
+        let server_thread = std::thread::spawn(move || {
+            for _ in 0..6 {
+                if let Ok(req) = server.recv() {
+                    let raw_url = req.url().to_string();
+                    let query = raw_url.split_once('?').map(|(_, q)| q).unwrap_or("").to_string();
+                    handle_local_file_request(req, None, &query, token);
+                }
+            }
+        });
+
+        let client = reqwest::blocking::Client::new();
+        let audio_str = temp_audio.to_string_lossy().to_string();
+        let large_str = temp_large.to_string_lossy().to_string();
+        let txt_str = temp_txt.to_string_lossy().to_string();
+
+        // 1. 错误 token 被拒绝
+        let r_bad_token = client
+            .get(format!("http://127.0.0.1:{port}/local"))
+            .query(&[("path", audio_str.as_str()), ("token", "wrong")])
+            .send()
+            .expect("send bad token");
+        assert_eq!(r_bad_token.status().as_u16(), 403);
+
+        // 2. 非音频扩展名被拒绝
+        let r_bad_ext = client
+            .get(format!("http://127.0.0.1:{port}/local"))
+            .query(&[("path", txt_str.as_str()), ("token", token)])
+            .send()
+            .expect("send bad ext");
+        assert_eq!(r_bad_ext.status().as_u16(), 403);
+
+        // 3. Range 请求返回 206 及准确字节切片
+        let r_range = client
+            .get(format!("http://127.0.0.1:{port}/local"))
+            .query(&[("path", audio_str.as_str()), ("token", token)])
+            .header("Range", "bytes=10-19")
+            .send()
+            .expect("send range");
+        assert_eq!(r_range.status().as_u16(), 206);
+        assert_eq!(
+            r_range.headers().get("accept-ranges").and_then(|v| v.to_str().ok()),
+            Some("bytes")
+        );
+        assert_eq!(
+            r_range.headers().get("content-range").and_then(|v| v.to_str().ok()),
+            Some("bytes 10-19/36")
+        );
+        assert_eq!(
+            r_range.headers().get("content-type").and_then(|v| v.to_str().ok()),
+            Some("audio/mpeg")
+        );
+        assert_eq!(r_range.bytes().expect("range body").as_ref(), b"ABCDEFGHIJ");
+
+        // 4. 越界 Range 返回 416
+        let r_oob = client
+            .get(format!("http://127.0.0.1:{port}/local"))
+            .query(&[("path", audio_str.as_str()), ("token", token)])
+            .header("Range", "bytes=100-120")
+            .send()
+            .expect("send oob range");
+        assert_eq!(r_oob.status().as_u16(), 416);
+
+        // 5. HEAD 请求返回期望头与状态码
+        let r_head = client
+            .head(format!("http://127.0.0.1:{port}/local"))
+            .query(&[("path", audio_str.as_str()), ("token", token)])
+            .header("Range", "bytes=0-3")
+            .send()
+            .expect("send head");
+        assert_eq!(r_head.status().as_u16(), 206);
+        assert_eq!(
+            r_head.headers().get("content-range").and_then(|v| v.to_str().ok()),
+            Some("bytes 0-3/36")
+        );
+        assert_eq!(
+            r_head.headers().get("content-length").and_then(|v| v.to_str().ok()),
+            Some("4")
+        );
+        assert_eq!(r_head.bytes().expect("head body").len(), 0);
+
+        // 6. 大于 32KB 的文件仍应返回 Content-Length 而非 chunked
+        let r_large = client
+            .get(format!("http://127.0.0.1:{port}/local"))
+            .query(&[("path", large_str.as_str()), ("token", token)])
+            .header("Range", "bytes=0-")
+            .send()
+            .expect("send large range");
+        assert_eq!(r_large.status().as_u16(), 206);
+        assert_eq!(
+            r_large.headers().get("content-length").and_then(|v| v.to_str().ok()),
+            Some("40000")
+        );
+        assert_eq!(r_large.headers().get("transfer-encoding"), None);
+        assert_eq!(r_large.bytes().expect("large body").len(), 40_000);
+
+        server_thread.join().expect("server thread join");
+        let _ = std::fs::remove_file(&temp_audio);
+        let _ = std::fs::remove_file(&temp_large);
+        let _ = std::fs::remove_file(&temp_txt);
+    }
 }

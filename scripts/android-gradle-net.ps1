@@ -145,7 +145,120 @@ function Save-WrapperUrl([string]$url) {
     Set-Content -Path $wrapper -Value $text -NoNewline
 }
 
-$proxy = Parse-Proxy (Get-SystemProxyRaw)
+function Test-Proxy($proxy) {
+    if (-not $proxy) {
+        return $false
+    }
+    foreach ($probeUrl in @(
+        "https://plugins.gradle.org/m2/org/gradle/kotlin/kotlin-dsl/org.gradle.kotlin.kotlin-dsl.gradle.plugin/6.6.4/org.gradle.kotlin.kotlin-dsl.gradle.plugin-6.6.4.pom",
+        "https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/9.3.1/gradle-9.3.1.pom"
+    )) {
+        & curl.exe -sI --max-time 6 --proxy $proxy.Url $probeUrl 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Write-Utf8NoBom([string]$path, [string]$content) {
+    $utf8NoBom = [Text.UTF8Encoding]::new($false)
+    [IO.File]::WriteAllText($path, $content, $utf8NoBom)
+}
+
+function Set-ManagedBlock([string]$path, [string]$startMarker, [string]$endMarker, [string]$block, [ValidateSet("Prepend", "Append")][string]$mode = "Prepend") {
+    $existing = if (Test-Path $path) { Get-Content -Raw $path } else { "" }
+    $existing = $existing.TrimStart([char]0xFEFF)
+    $pattern = "(?s)" + [regex]::Escape($startMarker) + ".*?" + [regex]::Escape($endMarker) + "\r?\n?"
+    $cleaned = [regex]::Replace($existing, $pattern, "")
+    $fullBlock = "$startMarker`n$block`n$endMarker"
+    if ([string]::IsNullOrWhiteSpace($cleaned)) {
+        $next = "$fullBlock`n"
+    } elseif ($mode -eq "Prepend") {
+        $next = "$fullBlock`n$($cleaned.TrimStart())"
+    } else {
+        $next = "$($cleaned.TrimEnd())`n$fullBlock`n"
+    }
+    Write-Utf8NoBom $path $next
+}
+
+function Ensure-AliyunGradleMirrors {
+    $startMarker = "// anhe-aliyun-mirrors-start"
+    $endMarker = "// anhe-aliyun-mirrors-end"
+
+    $buildSrcDir = Join-Path $android "buildSrc"
+    if (Test-Path $buildSrcDir) {
+        $buildSrcSettings = Join-Path $buildSrcDir "settings.gradle"
+        $pluginMgmtGroovy = @"
+pluginManagement {
+    repositories {
+        maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
+        maven { url = uri("https://maven.aliyun.com/repository/google") }
+        maven { url = uri("https://maven.aliyun.com/repository/public") }
+        gradlePluginPortal()
+    }
+}
+"@.TrimEnd()
+        Set-ManagedBlock -path $buildSrcSettings -startMarker $startMarker -endMarker $endMarker -block $pluginMgmtGroovy -mode "Prepend"
+
+        $buildSrcGradle = Join-Path $buildSrcDir "build.gradle.kts"
+        if (Test-Path $buildSrcGradle) {
+            $text = (Get-Content -Raw $buildSrcGradle).TrimStart([char]0xFEFF)
+            $pattern = "(?s)\r?\n?\s*" + [regex]::Escape($startMarker) + ".*?" + [regex]::Escape($endMarker)
+            $text = [regex]::Replace($text, $pattern, "")
+            $mirrorRepos = @"
+    $startMarker
+    maven { url = uri("https://maven.aliyun.com/repository/google") }
+    maven { url = uri("https://maven.aliyun.com/repository/public") }
+    maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
+    $endMarker
+"@.TrimEnd()
+            $text = [regex]::Replace($text, "(?m)^repositories\s*\{", "repositories {`n$mirrorRepos", 1)
+            Write-Utf8NoBom $buildSrcGradle $text
+        }
+    }
+
+    $rootSettings = Join-Path $android "settings.gradle"
+    if (Test-Path $rootSettings) {
+        $rootPluginMgmt = @"
+pluginManagement {
+    repositories {
+        maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
+        maven { url = uri("https://maven.aliyun.com/repository/google") }
+        maven { url = uri("https://maven.aliyun.com/repository/public") }
+        gradlePluginPortal()
+    }
+}
+"@.TrimEnd()
+        Set-ManagedBlock -path $rootSettings -startMarker $startMarker -endMarker $endMarker -block $rootPluginMgmt -mode "Prepend"
+    }
+
+    $rootBuild = Join-Path $android "build.gradle.kts"
+    if (Test-Path $rootBuild) {
+        $text = (Get-Content -Raw $rootBuild).TrimStart([char]0xFEFF)
+        $pattern = "(?s)\r?\n?\s*" + [regex]::Escape($startMarker) + ".*?" + [regex]::Escape($endMarker)
+        $text = [regex]::Replace($text, $pattern, "")
+        $mirrorRepos = @"
+        $startMarker
+        maven { url = uri("https://maven.aliyun.com/repository/google") }
+        maven { url = uri("https://maven.aliyun.com/repository/public") }
+        maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
+        $endMarker
+"@.TrimEnd()
+        $text = [regex]::Replace($text, "(?m)^(\s*)repositories\s*\{", "`$1repositories {`n$mirrorRepos")
+        Write-Utf8NoBom $rootBuild $text
+    }
+}
+
+$rawProxy = Parse-Proxy (Get-SystemProxyRaw)
+$proxy = $null
+if ($rawProxy) {
+    if (Test-Proxy $rawProxy) {
+        $proxy = $rawProxy
+    } else {
+        Write-Host "Detected proxy $($rawProxy.Host):$($rawProxy.Port) failed HTTPS check; ignoring proxy and using direct/mirror connection."
+    }
+}
 $envLines = @("@echo off")
 
 if (Test-Path $propsPath) {
@@ -176,8 +289,16 @@ if ($proxy) {
     $opts = "-Dhttp.proxyHost=$($proxy.Host) -Dhttp.proxyPort=$($proxy.Port) -Dhttps.proxyHost=$($proxy.Host) -Dhttps.proxyPort=$($proxy.Port)"
     $envLines += "set `"GRADLE_OPTS=%GRADLE_OPTS% $opts`""
 } else {
-    Write-Host "No Windows/system proxy detected."
+    Write-Host "Using direct/mirror Gradle connection (no active working proxy)."
+    $envLines += @(
+        "set `"HTTP_PROXY=`"",
+        "set `"HTTPS_PROXY=`"",
+        "set `"http_proxy=`"",
+        "set `"https_proxy=`""
+    )
 }
+
+Ensure-AliyunGradleMirrors
 
 Remove-BrokenGradleDists
 
@@ -191,7 +312,13 @@ $distZip = Join-Path $distDir $zipName
 $distSha = "$distZip.sha256"
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 
-if (-not (Test-GradleZip $distZip)) {
+function Test-GradleExtracted([string]$dir) {
+    $okMarker = Join-Path $dir "$zipName.ok"
+    $extractedDir = Join-Path $dir "gradle-9.6.1\lib"
+    return (Test-Path $okMarker) -and (Test-Path $extractedDir)
+}
+
+if (-not (Test-GradleExtracted $distDir) -and -not (Test-GradleZip $distZip)) {
     Write-Host "Downloading Gradle 9.6.1 with curl (this is ~134MB)..."
     $tmpZip = Join-Path $env:TEMP $zipName
     if (Test-Path $tmpZip) {
@@ -218,20 +345,24 @@ if (-not (Test-GradleZip $distZip)) {
     Move-Item -Force $tmpZip $distZip
 }
 
-$tmpSha = Join-Path $env:TEMP "$zipName.sha256"
-& curl.exe @(Get-CurlArgs "$chosenUrl.sha256" $tmpSha $proxy)
-if ($LASTEXITCODE -eq 0 -and (Test-Path $tmpSha)) {
-    Move-Item -Force $tmpSha $distSha
-    $expected = ((Get-Content -Raw $distSha) -split "\s+")[0].Trim().ToLowerInvariant()
-    $actual = (Get-FileHash -Algorithm SHA256 $distZip).Hash.ToLowerInvariant()
-    if ($expected -and $expected -ne $actual) {
-        Remove-Item $distZip, $distSha -Force -ErrorAction SilentlyContinue
-        throw "Gradle zip SHA-256 mismatch (expected $expected, got $actual)"
-    }
-    Write-Host "Gradle zip verified: $actual"
+if (Test-GradleExtracted $distDir) {
+    Write-Host "Gradle already extracted: $distDir"
 } else {
-    Write-Host "No remote SHA-256; trusting zip magic and size only."
-}
+    $tmpSha = Join-Path $env:TEMP "$zipName.sha256"
+    & curl.exe @(Get-CurlArgs "$chosenUrl.sha256" $tmpSha $proxy)
+    if ($LASTEXITCODE -eq 0 -and (Test-Path $tmpSha)) {
+        Move-Item -Force $tmpSha $distSha
+        $expected = ((Get-Content -Raw $distSha) -split "\s+")[0].Trim().ToLowerInvariant()
+        $actual = (Get-FileHash -Algorithm SHA256 $distZip).Hash.ToLowerInvariant()
+        if ($expected -and $expected -ne $actual) {
+            Remove-Item $distZip, $distSha -Force -ErrorAction SilentlyContinue
+            throw "Gradle zip SHA-256 mismatch (expected $expected, got $actual)"
+        }
+        Write-Host "Gradle zip verified: $actual"
+    } else {
+        Write-Host "No remote SHA-256; trusting zip magic and size only."
+    }
 
-Write-Host "Gradle zip ready: $distZip"
+    Write-Host "Gradle zip ready: $distZip"
+}
 Set-Content -Path $envCmd -Value ($envLines -join "`r`n")

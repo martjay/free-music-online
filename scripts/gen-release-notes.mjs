@@ -12,13 +12,16 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const info = JSON.parse(fs.readFileSync(path.join(root, 'release/version.json'), 'utf-8'));
 
-const lines = [`### AnhePlayer v${info.version}`, '', '**本次更新**'];
+const lines = [`### Free Music Online v${info.version}`, '', '**本次更新**'];
 for (const item of info.changeLog ?? []) {
     lines.push(`- ${item}`);
 }
 lines.push('', '**下载**');
-lines.push(`- Windows 安装版（推荐）：\`AnhePlayer_${info.version}_x64-setup.exe\``);
-lines.push(`- Windows MSI：\`AnhePlayer_${info.version}_x64_en-US.msi\``);
+lines.push(`- Windows 安装版（推荐）：\`FreeMusicOnline_${info.version}_x64-setup.exe\``);
+lines.push(`- Windows MSI：\`FreeMusicOnline_${info.version}_x64_en-US.msi\``);
+lines.push(`- Android APK（arm64）：\`FreeMusicOnline_${info.version}.apk\``);
+lines.push(`- macOS（通用安装包）：\`FreeMusicOnline_${info.version}_universal.dmg\``);
+lines.push(`- Linux：\`FreeMusicOnline_${info.version}_amd64.deb\` / \`.AppImage\` / \`.rpm\``);
 
 const outPath = path.join(root, 'release-notes.md');
 fs.writeFileSync(outPath, lines.join('\n') + '\n', 'utf-8');

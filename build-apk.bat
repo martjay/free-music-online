@@ -22,6 +22,8 @@ call :android_env
 if errorlevel 1 goto :failed
 call :rust_android_targets
 if errorlevel 1 goto :failed
+call :ensure_rust_crates
+if errorlevel 1 goto :failed
 
 if not exist "src-tauri\gen\android\" (
     echo.
@@ -227,6 +229,14 @@ if "%TARGETS%"=="" (
 if errorlevel 1 exit /b 1
 exit /b 0
 
+:ensure_rust_crates
+cargo fetch --manifest-path "src-tauri\Cargo.toml" --locked --offline >nul 2>&1
+if not errorlevel 1 exit /b 0
+echo Fetching Rust crates for Android build...
+cargo fetch --manifest-path "src-tauri\Cargo.toml" --locked
+if errorlevel 1 exit /b 1
+exit /b 0
+
 :gradle_net
 if not exist "src-tauri\gen\android\gradle\wrapper\gradle-wrapper.properties" exit /b 0
 echo Configuring Gradle download ^(China mirror + system proxy if present^)...
@@ -250,9 +260,25 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\android-sign.p
 if errorlevel 1 exit /b 1
 exit /b 0
 
+:ensure_rust_crates
+cargo fetch --manifest-path "src-tauri\Cargo.toml" --locked --offline >nul 2>&1
+if not errorlevel 1 exit /b 0
+echo Fetching Rust crates for Android build...
+cargo fetch --manifest-path "src-tauri\Cargo.toml" --locked
+if errorlevel 1 exit /b 1
+exit /b 0
+
 :android_sign_outputs
 echo Signing unsigned APKs...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\android-sign.ps1" -SignOutputs
+if errorlevel 1 exit /b 1
+exit /b 0
+
+:ensure_rust_crates
+cargo fetch --manifest-path "src-tauri\Cargo.toml" --locked --offline >nul 2>&1
+if not errorlevel 1 exit /b 0
+echo Fetching Rust crates for Android build...
+cargo fetch --manifest-path "src-tauri\Cargo.toml" --locked
 if errorlevel 1 exit /b 1
 exit /b 0
 

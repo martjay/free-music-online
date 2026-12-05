@@ -3,6 +3,7 @@ import { ListMusic } from 'lucide-react';
 import type { NavigateFunction } from 'react-router';
 import { safeParse } from '@common/safeSerialize';
 import { showContextMenu } from '../../ui/ContextMenu/contextMenuManager';
+import { useLongPressContextMenu } from '@renderer/common/hooks/useLongPressContextMenu';
 import { musicSheetRoute } from '../../../routes';
 import type { IStarredSheetItem } from '@appTypes/infra/musicSheet';
 
@@ -46,6 +47,8 @@ export default function StarredSheetNavItem({
         [item.platform, item.id],
     );
 
+    const longPressHandlers = useLongPressContextMenu(handleContextMenu);
+
     const label = item.title ?? fullItem.title;
 
     return (
@@ -55,6 +58,7 @@ export default function StarredSheetNavItem({
             title={label}
             onClick={handleClick}
             onContextMenu={handleContextMenu}
+            {...longPressHandlers}
         >
             <ListMusic size={16} className="l-sidebar__nav-icon l-sidebar__nav-icon--muted" />
             <span className="l-sidebar__nav-label">{label}</span>
