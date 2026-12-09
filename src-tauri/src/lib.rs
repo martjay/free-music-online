@@ -140,6 +140,7 @@ pub fn run() {
         ])
         .setup(|app| {
             commands::global_context::init_user_data_dir(app.handle());
+            commands::stream_cache::init(app.handle());
             commands::forwarder::init_forwarder(app.handle().clone());
             lyric_window::init_lyric_window(app.handle());
             restore_saved_placements(app.handle());

@@ -229,6 +229,24 @@ fn handle_request(request: tiny_http::Request, _app: AppHandle, expected_token: 
         .and_then(|h| serde_json::from_str(h).ok())
         .unwrap_or_default();
 
+    // 写透缓存：命中则直接从磁盘响应（含 Range），不再访问网络。
+    let cache_headers: Vec<(String, String)> = extra_headers
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let request = if public_only {
+        request
+    } else {
+        match crate::commands::stream_cache::serve_if_cached(
+            request,
+            &parsed_target,
+            &cache_headers,
+        ) {
+            Some(request) => request,
+            None => return,
+        }
+    };
+
     let proxy = match crate::commands::http_proxy::parse_outbound_proxy(
         params.get("proxy").map(String::as_str),
     ) {
@@ -262,7 +280,7 @@ fn handle_request(request: tiny_http::Request, _app: AppHandle, expected_token: 
         }
     };
 
-    let mut upstream = client.get(parsed_target);
+    let mut upstream = client.get(parsed_target.clone());
     for (key, value) in &extra_headers {
         if is_forbidden_header(key) {
             continue;
@@ -290,6 +308,31 @@ fn handle_request(request: tiny_http::Request, _app: AppHandle, expected_token: 
     let status = response.status().as_u16();
     let content_length = response.content_length();
 
+    // 边转发边落盘，下次同一首歌直接读盘。
+    let is_get = matches!(request.method(), tiny_http::Method::Get);
+    let covers_whole_file = status == 200
+        || (status == 206
+            && response
+                .headers()
+                .get("content-range")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(crate::commands::stream_cache::content_range_covers_whole));
+    let writer = if public_only {
+        None
+    } else {
+        crate::commands::stream_cache::begin_write(
+            &parsed_target,
+            &cache_headers,
+            response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok()),
+            content_length,
+            covers_whole_file,
+            is_get,
+        )
+    };
+
     // 仅转发客户端播放器关心的响应头
     let forwardable = [
         "content-type",
@@ -316,12 +359,13 @@ fn handle_request(request: tiny_http::Request, _app: AppHandle, expected_token: 
             }
         }
     }
+    let body = crate::commands::stream_cache::CachedStream::new(response, writer);
 
     // reqwest blocking Response 实现 Read，作为数据源流式转发
     let tiny_response = tiny_http::Response::new(
         tiny_http::StatusCode(status),
         out_headers,
-        response,
+        body,
         content_length.map(|len| len as usize),
         None,
     )
@@ -448,13 +492,13 @@ fn audio_mime_for_path(path: &Path) -> Option<&'static str> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum ParsedByteRange {
+pub(crate) enum ParsedByteRange {
     Full,
     Single { start: u64, end: u64 },
     Unsatisfiable,
 }
 
-fn parse_byte_range(header_value: &str, file_len: u64) -> ParsedByteRange {
+pub(crate) fn parse_byte_range(header_value: &str, file_len: u64) -> ParsedByteRange {
     let trimmed = header_value.trim();
     let Some(prefix_rest) = trimmed.get(..6).filter(|p| p.eq_ignore_ascii_case("bytes=")) else {
         return ParsedByteRange::Full;
@@ -509,7 +553,7 @@ fn parse_byte_range(header_value: &str, file_len: u64) -> ParsedByteRange {
     }
 }
 
-fn push_header(headers: &mut Vec<tiny_http::Header>, name: &str, value: &str) {
+pub(crate) fn push_header(headers: &mut Vec<tiny_http::Header>, name: &str, value: &str) {
     if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
         headers.push(header);
     }
