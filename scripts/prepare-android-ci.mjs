@@ -29,6 +29,7 @@ const propsPath = path.join(androidDir, 'keystore.properties');
 const ciKeystoreDir = path.join(os.tmpdir(), 'anhe-android-ci');
 const ciKeystorePath = path.join(ciKeystoreDir, 'release.p12');
 const ciPassPath = path.join(ciKeystoreDir, 'release.pass');
+const iconsAndroidDir = path.join(root, 'src-tauri', 'icons', 'android');
 
 const NETWORK_SECURITY_XML = `<?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
@@ -50,6 +51,29 @@ function parseArgs(argv) {
         else if (arg === '--out-dir' && argv[i + 1]) out.outDir = argv[++i];
     }
     return out;
+}
+
+function syncAndroidIcons() {
+    if (!fs.existsSync(iconsAndroidDir)) {
+        throw new Error(`Android icons directory not found: ${iconsAndroidDir}`);
+    }
+    const resDir = path.join(appDir, 'src', 'main', 'res');
+    let copied = 0;
+    const walk = (src, dst) => {
+        for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+            const from = path.join(src, entry.name);
+            const to = path.join(dst, entry.name);
+            if (entry.isDirectory()) {
+                fs.mkdirSync(to, { recursive: true });
+                walk(from, to);
+            } else {
+                fs.copyFileSync(from, to);
+                copied++;
+            }
+        }
+    };
+    walk(iconsAndroidDir, resDir);
+    console.log(`[prepare-android-ci] synced ${copied} android icon files into res/`);
 }
 
 function patchNetworkSecurityConfig() {
@@ -83,6 +107,13 @@ function ensureKeystore() {
         fs.writeFileSync(ciKeystorePath, Buffer.from(envB64, 'base64'));
         fs.writeFileSync(ciPassPath, envPass, 'utf8');
         return { keystore: ciKeystorePath, password: envPass, alias: envAlias };
+    }
+
+    if (process.env.CI) {
+        throw new Error(
+            'ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD must be set in CI, ' +
+                'otherwise each build gets a new random signing key and users must uninstall to upgrade.',
+        );
     }
 
     let password = '';
@@ -282,6 +313,7 @@ function collectAndSignApk(version, outDir) {
 
 const args = parseArgs(process.argv.slice(2));
 if (args.prepare) {
+    syncAndroidIcons();
     patchNetworkSecurityConfig();
     const info = ensureKeystore();
     writeKeystoreProperties(info);
