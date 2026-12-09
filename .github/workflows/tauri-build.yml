@@ -183,7 +183,18 @@ jobs:
               run: node ./scripts/prepare-android-ci.mjs --prepare
 
             - name: Build Android APK
-              run: pnpm tauri android build --apk --target aarch64 --ci
+              run: |
+                  set -euo pipefail
+                  for attempt in 1 2 3; do
+                    if pnpm tauri android build --apk --target aarch64 --ci; then
+                      exit 0
+                    fi
+                    if [ "$attempt" -eq 3 ]; then
+                      exit 1
+                    fi
+                    echo "Android Gradle attempt ${attempt} failed; retrying in $((attempt * 20))s"
+                    sleep $((attempt * 20))
+                  done
 
             - name: Collect and Verify Signed APK
               env:

@@ -53,6 +53,87 @@ function parseArgs(argv) {
     return out;
 }
 
+const MIRROR_START = '// anhe-maven-mirrors-start';
+const MIRROR_END = '// anhe-maven-mirrors-end';
+const MIRROR_REPOS = [
+    'maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }',
+    'maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }',
+    'maven { url = uri("https://maven.aliyun.com/repository/google") }',
+    'maven { url = uri("https://maven.aliyun.com/repository/public") }',
+];
+
+function applyGradleMirrors() {
+    const buildSrcDir = path.join(androidDir, 'buildSrc');
+    fs.mkdirSync(buildSrcDir, { recursive: true });
+    const buildSrcSettings = path.join(buildSrcDir, 'settings.gradle');
+    if (!fs.existsSync(buildSrcSettings) || !fs.readFileSync(buildSrcSettings, 'utf8').includes(MIRROR_START)) {
+        const repos = MIRROR_REPOS.map((line) => `        ${line}`).join('\n');
+        const existing = fs.existsSync(buildSrcSettings) ? fs.readFileSync(buildSrcSettings, 'utf8') : '';
+        const header = `pluginManagement {
+    repositories {
+        ${MIRROR_START}
+${repos}
+        ${MIRROR_END}
+        gradlePluginPortal()
+        google()
+        mavenCentral()
+    }
+}
+`;
+        fs.writeFileSync(
+            buildSrcSettings,
+            existing.includes('pluginManagement') ? existing : `${header}\n${existing}`,
+            'utf8',
+        );
+        if (existing.includes('pluginManagement') && !existing.includes(MIRROR_START)) {
+            const injected = existing.replace(
+                /repositories\s*\{/,
+                (match) => `${match}\n        ${MIRROR_START}\n${repos}\n        ${MIRROR_END}`,
+            );
+            fs.writeFileSync(buildSrcSettings, injected, 'utf8');
+        }
+    }
+
+    const gradleFiles = [];
+    const walk = (dir) => {
+        if (!fs.existsSync(dir)) return;
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+                if (entry.name === 'build' || entry.name === '.gradle') continue;
+                walk(full);
+            } else if (entry.name.endsWith('.gradle') || entry.name.endsWith('.gradle.kts')) {
+                gradleFiles.push(full);
+            }
+        }
+    };
+    walk(androidDir);
+    for (const file of gradleFiles) {
+        if (file === buildSrcSettings) continue;
+        let text = fs.readFileSync(file, 'utf8');
+        if (!text.includes('repositories') || text.includes(MIRROR_START)) continue;
+        text = text.replace(/repositories\s*\{/g, (match) => {
+            const repos = MIRROR_REPOS.map((line) => `        ${line}`).join('\n');
+            return `${match}\n        ${MIRROR_START}\n${repos}\n        ${MIRROR_END}`;
+        });
+        fs.writeFileSync(file, text, 'utf8');
+    }
+
+    const propsPath = path.join(androidDir, 'gradle.properties');
+    if (fs.existsSync(propsPath)) {
+        let props = fs.readFileSync(propsPath, 'utf8');
+        const extras = [
+            'systemProp.org.gradle.internal.repository.max.tentatives=8',
+            'systemProp.org.gradle.internal.repository.initial.backoff=2000',
+        ];
+        for (const line of extras) {
+            if (!props.includes(line)) props = `${props.trimEnd()}\n${line}\n`;
+        }
+        fs.writeFileSync(propsPath, props, 'utf8');
+    }
+    console.log('[prepare-android-ci] gradle maven mirrors injected');
+}
+
 function syncAndroidIcons() {
     if (!fs.existsSync(iconsAndroidDir)) {
         throw new Error(`Android icons directory not found: ${iconsAndroidDir}`);
@@ -313,6 +394,7 @@ function collectAndSignApk(version, outDir) {
 
 const args = parseArgs(process.argv.slice(2));
 if (args.prepare) {
+    applyGradleMirrors();
     syncAndroidIcons();
     patchNetworkSecurityConfig();
     const info = ensureKeystore();
