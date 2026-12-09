@@ -759,6 +759,19 @@ class TrackPlayer {
         }
     }
 
+    /**
+     * 默认播放平台刚改完，正在听的歌立刻改用这一家，并从当前进度继续。
+     * 选「跟随歌曲来源」时改回歌曲自己的平台。
+     */
+    async applyConfiguredPlaybackPlugin(hash: string): Promise<boolean> {
+        const musicItem = store.get(currentMusicAtom);
+        if (!musicItem || isRadioBrowserMedia(musicItem)) return false;
+        const targetHash =
+            hash || pluginManager.getPluginByPlatform(musicItem.platform)?.hash || '';
+        if (!targetHash || targetHash === this.activeSourceHash) return true;
+        return this.switchToPlugin(targetHash);
+    }
+
     /** 播放栏点选某个已开启的音源，从当前进度改播这一家。 */
     async switchToPlugin(hash: string): Promise<boolean> {
         const musicItem = store.get(currentMusicAtom);

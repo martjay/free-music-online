@@ -298,7 +298,10 @@ export function PlaybackSection() {
                             value={defaultPlatformValue}
                             disabled={officialPlatformOptions.length === 0}
                             placeholder={t('toplist.official_no_plugin')}
-                            onChange={setDefaultPlaybackPlugin}
+                            onChange={(hash) => {
+                                setDefaultPlaybackPlugin(hash);
+                                void trackPlayer.applyConfiguredPlaybackPlugin(hash);
+                            }}
                             options={defaultPlatformOptions}
                         />
                     }
