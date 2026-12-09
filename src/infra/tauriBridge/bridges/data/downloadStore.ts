@@ -16,6 +16,7 @@ import { resolveDownloadDirectory } from '@common/downloadPath';
 import { isMobileApp } from '@common/runtimePlatform';
 import { QUALITY_KEYS, INTERNAL_SLIM_KEY } from '@common/constant';
 import { pickSameMusicItem } from '@common/matchMusicItem';
+import { isSameMedia, isSameSong } from '@common/mediaKey';
 import sanitizeFileName from '@common/sanitizeFileName';
 import delay from '@common/delay';
 import { safeParse, safeStringify } from '@common/safeSerialize';
@@ -24,7 +25,17 @@ import {
     findPluginForPlatform,
     pluginsForSourceKey,
 } from '@infra/pluginManager/common/pluginIdentity';
-import { getPluginPlaybackLatency } from '@infra/pluginManager/common/playbackLatency';
+import {
+    getPluginPlaybackLatency,
+    getPluginPlaybackThroughput,
+    getProvenPlaybackPlugins,
+    playbackSourceRank,
+} from '@infra/pluginManager/common/playbackLatency';
+import {
+    currentMusicAtom,
+    playbackSourceAtom,
+    store as playerStore,
+} from '@renderer/mainWindow/core/trackPlayer/store';
 import { isCatalogPlatform } from '@common/musicCatalog';
 import neteaseAccount from '@infra/neteaseAccount/renderer';
 import requestForwarder from '@infra/requestForwarder/renderer';
@@ -78,6 +89,16 @@ function cloneTask(task: IDownloadTask): IDownloadTask {
 
 type ProgressListener = (data: { tasks: IDownloadProgress[] }) => void;
 type TaskEventListener = (event: IDownloadTaskEvent) => void;
+
+function sourcePreference(hash: string, proven: ReadonlySet<string>): number {
+    return playbackSourceRank(
+        hash,
+        '',
+        proven,
+        getPluginPlaybackLatency(hash),
+        getPluginPlaybackThroughput(hash)?.bytesPerSec ?? null,
+    );
+}
 
 class DownloadStore {
     private file = new JsonFileStore<IDownloadData>(
@@ -365,15 +386,19 @@ class DownloadStore {
         if (enabled.length === 0) throw new Error('没有已开启的音源');
 
         const preferred = String(this.config['playMusic.defaultPlaybackPlugin'] ?? '');
+        const playingHash = playerStore.get(playbackSourceAtom)?.pluginHash ?? '';
+        const own = preferred
+            ? undefined
+            : findPluginForPlatform(enabled, musicItem.platform)?.hash;
+        const proven = new Set(getProvenPlaybackPlugins());
         const ordered = [...enabled].sort((a, b) => {
-            if (a.hash === preferred) return -1;
-            if (b.hash === preferred) return 1;
-            const latencyA = getPluginPlaybackLatency(a.hash);
-            const latencyB = getPluginPlaybackLatency(b.hash);
-            if (latencyA == null && latencyB == null) return 0;
-            if (latencyA == null) return 1;
-            if (latencyB == null) return -1;
-            return latencyA - latencyB;
+            if (playingHash && a.hash === playingHash) return -1;
+            if (playingHash && b.hash === playingHash) return 1;
+            if (preferred && a.hash === preferred) return -1;
+            if (preferred && b.hash === preferred) return 1;
+            if (own && a.hash === own) return -1;
+            if (own && b.hash === own) return 1;
+            return sourcePreference(a.hash, proven) - sourcePreference(b.hash, proven);
         });
         const qualityFallbackOrder = this.config['download.whenQualityMissing'] ?? 'lower';
         let lastError = '';
@@ -401,11 +426,49 @@ class DownloadStore {
         throw new Error('在已开启的音源里没找到这首歌');
     }
 
+    /** 正在听的插件优先。同一首歌直接用播放时那条曲目，其它歌用这个插件再搜一次。 */
+    private async sourceFromHeardPlugin(
+        musicItem: IMusic.IMusicItem,
+        quality: IMusic.IQualityKey,
+    ): Promise<IGetMediaSourceResult | null> {
+        const playing = playerStore.get(playbackSourceAtom);
+        const hash = playing?.pluginHash;
+        if (!hash) return null;
+        const pluginMod = (window as any)[PLUGIN_KEY];
+        if (!pluginMod?.getMediaSource) return null;
+
+        const current = playerStore.get(currentMusicAtom);
+        const same =
+            !!current && (isSameMedia(current, musicItem) || isSameSong(current, musicItem));
+        let item: IMusic.IMusicItem | null = same ? (playing.playbackItem ?? musicItem) : null;
+        if (!item && pluginMod.getAllPlugins && pluginMod.callPluginMethod) {
+            const plugins = (await pluginMod.getAllPlugins()) as IPlugin.IPluginDelegate[];
+            const plugin = plugins.find((entry) => entry.hash === hash);
+            if (!plugin) return null;
+            item = await findSameTrackOnPlugin(pluginMod, musicItem, plugin);
+        }
+        if (!item) return null;
+        try {
+            return (await pluginMod.getMediaSource({
+                hash,
+                musicItem: item,
+                quality,
+                qualityOrder: QUALITY_KEYS,
+                qualityFallbackOrder: this.config['download.whenQualityMissing'] ?? 'lower',
+            })) as IGetMediaSourceResult | null;
+        } catch {
+            return null;
+        }
+    }
+
     private async fetchMediaSource(
         musicItem: IMusic.IMusicItem,
         quality: IMusic.IQualityKey,
     ): Promise<IGetMediaSourceResult | null> {
-        // 和播放同一条路：网易云歌曲先用已登录账号的官方地址
+        const heard = await this.sourceFromHeardPlugin(musicItem, quality);
+        if (heard?.url) return heard;
+
+        // 正在听的源没有地址时，网易云歌曲再试已登录账号的官方地址
         if (musicItem.platform === 'wy' && /^\d+$/.test(String(musicItem.id))) {
             try {
                 const official = await neteaseAccount.getMusicUrl(String(musicItem.id), quality);
@@ -503,7 +566,11 @@ class DownloadStore {
         );
         const origin = findPluginForPlatform(enabled, musicItem.platform);
         const qualityFallbackOrder = this.config['download.whenQualityMissing'] ?? 'lower';
-        const alternatives = enabled.filter((plugin) => plugin.hash !== origin?.hash).slice(0, 4);
+        const proven = new Set(getProvenPlaybackPlugins());
+        const alternatives = enabled
+            .filter((plugin) => plugin.hash !== origin?.hash)
+            .sort((a, b) => sourcePreference(a.hash, proven) - sourcePreference(b.hash, proven))
+            .slice(0, 4);
         let unknown: IGetMediaSourceResult | null = null;
 
         for (const plugin of alternatives) {

@@ -21,8 +21,10 @@ import pluginManager from '@infra/pluginManager/renderer';
 import { shortPlatformName } from '@infra/pluginManager/common/pluginIdentity';
 import {
     getPluginPlaybackLatency,
+    getPluginPlaybackThroughput,
     getProvenPlaybackPlugins,
     playbackSourceRank,
+    rememberPlaybackThroughput,
     rememberProvenPlaybackPlugin,
 } from '@infra/pluginManager/common/playbackLatency';
 import appConfig from '@infra/appConfig/renderer';
@@ -233,6 +235,11 @@ class TrackPlayer {
     private userAskedToPlay = false;
     private activeSourceKey = '';
     private activeSourceHash = '';
+    private activeSourceUrl = '';
+    private activePlaybackItem: IMusic.IMusicItem | null = null;
+    private throughputNoted = false;
+    private throughputPending = false;
+    private throughputTriedAt = 0;
     private pendingAlternative: Promise<IAlternativeSourceHit | null> | null = null;
     /** 这一首里已经确认是短试听的平台，换源时跳过，不影响后面的歌。 */
     private previewSkipHashes = new Set<string>();
@@ -444,6 +451,7 @@ class TrackPlayer {
             if (!prepared || !this.isCurrentMusic(savedMusic)) return;
 
             this.audioController.setSpeed(speed);
+            this.rememberActiveSource(prepared.playbackItem, prepared.result.url);
             this.markPlaybackSource(
                 prepared.playbackItem.platform,
                 prepared.switched ? musicItem.platform : undefined,
@@ -566,7 +574,7 @@ class TrackPlayer {
                 notifyFallback = this.consumeFallbackNotice(this.sourceIdentity(musicItem).key);
             }
             if (!isLive) syncKV.set('player.currentQuality', quality);
-            this.rememberActiveSource(playbackItem);
+            this.rememberActiveSource(playbackItem, result.url);
             this.markPlaybackSource(playbackItem.platform, fallbackFrom, notifyFallback);
             this.audioController.play();
             if (!isLive) this.armPlaybackStartWatch(targetSlim, attempt);
@@ -751,6 +759,56 @@ class TrackPlayer {
         }
     }
 
+    /** 播放栏点选某个已开启的音源，从当前进度改播这一家。 */
+    async switchToPlugin(hash: string): Promise<boolean> {
+        const musicItem = store.get(currentMusicAtom);
+        if (!musicItem || isRadioBrowserMedia(musicItem) || this.switchingSource) return false;
+        if (!hash || hash === this.activeSourceHash) return true;
+        const plugin = pluginManager.getPluginByHash(hash);
+        if (!plugin?.supportedMethod.includes('getMediaSource')) return false;
+        if (pluginManager.getPluginMeta()[hash]?.playbackEnabled === false) return false;
+        if (pluginManager.getPluginMeta()[hash]?.enabled === false) return false;
+
+        this.switchingSource = true;
+        this.ignorePlayErrorUntil = Date.now() + 8000;
+        const resumeAt = store.get(progressAtom).currentTime;
+        try {
+            const sourceMusic = await this.getPlayableMusicItem(musicItem);
+            if (!this.isCurrentMusic(musicItem)) return false;
+            const attempt = ++this.playbackAttempt;
+            store.set(playerStateAtom, PlayerState.Buffering);
+            const hit = await this.withTimeout(this.resolvePluginSource(sourceMusic, plugin), 8000);
+            if (!hit?.result.url || !this.isCurrentMusic(musicItem)) {
+                showToast(i18n.t('playback.switch_source_failed'), { type: 'warn' });
+                if (store.get(playerStateAtom) === PlayerState.Buffering) {
+                    store.set(playerStateAtom, PlayerState.Playing);
+                }
+                return false;
+            }
+            const prepared = await this.prepareAudibleSource(
+                hit.result,
+                hit.musicItem,
+                sourceMusic,
+                musicItem,
+                attempt,
+                false,
+                true,
+            );
+            if (!prepared || !this.isCurrentMusic(musicItem)) return false;
+            this.rememberActiveSource(prepared.playbackItem, prepared.result.url);
+            this.markPlaybackSource(prepared.playbackItem.platform, sourceMusic.platform, false);
+            this.audioController.play();
+            if (resumeAt > 1) this.seekAfterSourceChange(resumeAt);
+            this.armPlaybackStartWatch(musicItem, attempt);
+            this.consecutiveErrors = 0;
+            this.lastProgressAt = Date.now();
+            this.lastProgressTime = resumeAt;
+            return true;
+        } finally {
+            this.switchingSource = false;
+        }
+    }
+
     /** 当前地址卡顿时，换到另一个插件的音源，并从刚才的进度继续播。 */
     switchSource(): void {
         const musicItem = store.get(currentMusicAtom);
@@ -821,6 +879,7 @@ class TrackPlayer {
 
             if (result?.url && this.isCurrentMusic(current)) {
                 this.audioController.setTrackSource(result, musicItem);
+                this.rememberActiveSource(musicItem, result.url);
                 this.markPlaybackSource(musicItem.platform);
                 this.audioController.seekTo(currentTime);
                 if (wasPlaying) this.audioController.play();
@@ -1213,7 +1272,7 @@ class TrackPlayer {
         store.set(qualityAtom, quality);
         syncKV.set('player.currentQuality', quality);
         this.ignorePlayErrorUntil = Date.now() + 800;
-        this.rememberActiveSource(prepared.playbackItem);
+        this.rememberActiveSource(prepared.playbackItem, prepared.result.url);
         this.markPlaybackSource(
             prepared.playbackItem.platform,
             options?.fromPlatform ?? sourceMusic.platform,
@@ -1273,6 +1332,34 @@ class TrackPlayer {
             this.lastProgressAt = Date.now();
             this.stallArmedAt = 0;
         }
+        this.notePlaybackThroughput(currentTime);
+    }
+
+    /** 播放推进之后读这一次网络下载速度。失败和缓存命中没有记录，不计入平均。 */
+    private notePlaybackThroughput(currentTime: number): void {
+        if (this.throughputNoted || currentTime < 2) return;
+        const url = this.activeSourceUrl;
+        const hash = this.activeSourceHash;
+        if (!url.startsWith('http') || !hash || this.throughputPending) return;
+        const now = Date.now();
+        if (now - this.throughputTriedAt < 2000) return;
+        this.throughputTriedAt = now;
+        this.throughputPending = true;
+        void tauriInvoke<number | null>('forwarder_transfer_speed', { url })
+            .then((bytesPerSec) => {
+                this.throughputPending = false;
+                if (hash !== this.activeSourceHash) return;
+                if (bytesPerSec && bytesPerSec > 0) {
+                    this.throughputNoted = true;
+                    rememberPlaybackThroughput(hash, bytesPerSec);
+                    return;
+                }
+                if (currentTime > 20) this.throughputNoted = true;
+            })
+            .catch(() => {
+                this.throughputPending = false;
+                if (currentTime > 20) this.throughputNoted = true;
+            });
     }
 
     private watchStalledPlayback(): void {
@@ -1326,7 +1413,8 @@ class TrackPlayer {
     }
 
     /**
-     * 先按检测耗时排序，再把实际播通过的源整组提前。
+     * 设置里选中的平台最先试；选「跟随歌曲来源」时先试歌曲自带平台。
+     * 这两处都没有地址，才按已经播通过的源和检测耗时换。
      * 某一首歌没有地址只跳过这一次，不把这个源从优先名单里划掉。
      */
     private async resolvePlayableSource(
@@ -1339,37 +1427,17 @@ class TrackPlayer {
         fallbackFrom?: string;
         notify: boolean;
     } | null> {
-        const configured = await this.resolveConfiguredPlaybackSource(musicItem, attempt);
-        if (configured) return configured;
+        const preferred = await this.resolveConfiguredPlaybackSource(musicItem, quality, attempt);
+        if (preferred) return preferred;
 
         const identity = this.sourceIdentity(musicItem);
-        const candidates = this.rankedPlaybackPlugins(musicItem);
-        const triedOriginal = candidates.some((plugin) => plugin.hash === identity.hash);
-        if (!triedOriginal && !this.isSourceUnhealthy(identity.key)) {
-            const direct = await this.withTimeout(
-                this.resolveMediaSource(musicItem, quality),
+        for (const plugin of this.fallbackPlugins(musicItem)) {
+            if (attempt !== this.playbackAttempt) return null;
+            const hit = await this.withTimeout(
+                this.resolvePluginSource(musicItem, plugin),
                 TrackPlayer.SOURCE_RESOLVE_TIMEOUT_MS,
             );
             if (attempt !== this.playbackAttempt) return null;
-            if (direct?.url) return { result: direct, musicItem, notify: false };
-        }
-
-        for (const plugin of candidates) {
-            if (attempt !== this.playbackAttempt) return null;
-            const original = plugin.hash === identity.hash;
-            const hit = original
-                ? await this.withTimeout(
-                      this.resolveMediaSource(musicItem, quality).then((result) =>
-                          result?.url ? { result, musicItem } : null,
-                      ),
-                      TrackPlayer.SOURCE_RESOLVE_TIMEOUT_MS,
-                  )
-                : await this.withTimeout(
-                      this.resolvePluginSource(musicItem, plugin),
-                      TrackPlayer.SOURCE_RESOLVE_TIMEOUT_MS,
-                  );
-            if (attempt !== this.playbackAttempt) return null;
-            // 这首歌没有地址只跳过，不把已经播通过的源划掉。
             if (!hit?.result?.url) {
                 this.sourceRetryTriedHashes.add(plugin.hash);
                 continue;
@@ -1385,31 +1453,6 @@ class TrackPlayer {
         return null;
     }
 
-    /**
-     * 检测耗时是底序。出过声的源整组排在前面，组内仍按检测耗时。
-     * 这首歌已经试过、或是短试听的跳过。没出过声且刚播放失败的源暂时不试。
-     */
-    private rankedPlaybackPlugins(musicItem: IMusic.IMusicItem): IPlugin.IPluginDelegate[] {
-        const originalHash = this.sourceIdentity(musicItem).hash;
-        return this.playbackCandidatePlugins()
-            .filter((plugin) => this.canTryPlugin(plugin.hash))
-            .sort(
-                (left, right) =>
-                    playbackSourceRank(
-                        left.hash,
-                        originalHash,
-                        this.provenPlaybackHashes,
-                        getPluginPlaybackLatency(left.hash),
-                    ) -
-                    playbackSourceRank(
-                        right.hash,
-                        originalHash,
-                        this.provenPlaybackHashes,
-                        getPluginPlaybackLatency(right.hash),
-                    ),
-            );
-    }
-
     /** 插件总开关关掉后，不进入播放候选。各平台自己的开关不动。 */
     private playbackCandidatePlugins(): IPlugin.IPluginDelegate[] {
         const meta = pluginManager.getPluginMeta();
@@ -1419,8 +1462,10 @@ class TrackPlayer {
     }
 
     private canTryPlugin(hash: string): boolean {
-        if (this.sourceRetryTriedHashes.has(hash) || this.previewSkipHashes.has(hash)) return false;
-        if (this.provenPlaybackHashes.has(hash)) return true;
+        if (!hash || this.sourceRetryTriedHashes.has(hash) || this.previewSkipHashes.has(hash)) {
+            return false;
+        }
+        // 刚失败的源先冷却，已经播通过的源也一样，避免坏线路每次都排到最前。
         return !this.isSourceUnhealthy(hash);
     }
 
@@ -1458,20 +1503,26 @@ class TrackPlayer {
                     originalHash,
                     this.provenPlaybackHashes,
                     getPluginPlaybackLatency(left.hash),
+                    getPluginPlaybackThroughput(left.hash)?.bytesPerSec ?? null,
                 ) -
                 playbackSourceRank(
                     right.hash,
                     originalHash,
                     this.provenPlaybackHashes,
                     getPluginPlaybackLatency(right.hash),
+                    getPluginPlaybackThroughput(right.hash)?.bytesPerSec ?? null,
                 )
             );
         });
     }
 
-    /** 设置了默认播放平台，且它不是歌曲自带平台时，先用它搜可播放地址。 */
+    /**
+     * 用户指定的平台先取地址。指定平台就是歌曲自带平台，或没指定时，直接取原平台。
+     * 成功不算自动换源，不弹换源提示。失败后才把位置让给优选。
+     */
     private async resolveConfiguredPlaybackSource(
         musicItem: IMusic.IMusicItem,
+        quality: IMusic.IQualityKey,
         attempt: number,
     ): Promise<{
         result: IPlugin.IMediaSourceResult;
@@ -1479,21 +1530,39 @@ class TrackPlayer {
         fallbackFrom?: string;
         notify: boolean;
     } | null> {
+        const identity = this.sourceIdentity(musicItem);
         const plugin = this.configuredPlaybackPlugin();
-        if (!plugin || plugin.hash === this.sourceIdentity(musicItem).hash) return null;
-        if (!this.canTryPlugin(plugin.hash)) return null;
-        const hit = await this.withTimeout(this.resolvePluginSource(musicItem, plugin), 6000);
-        if (attempt !== this.playbackAttempt) return null;
-        if (!hit) {
+        const skipped = (hash: string) =>
+            this.sourceRetryTriedHashes.has(hash) || this.previewSkipHashes.has(hash);
+        const selectedOther = !!plugin && plugin.hash !== identity.hash && !skipped(plugin.hash);
+
+        if (selectedOther && plugin) {
+            const hit = await this.withTimeout(this.resolvePluginSource(musicItem, plugin), 6000);
+            if (attempt !== this.playbackAttempt) return null;
+            if (hit?.result?.url) {
+                return { result: hit.result, musicItem: hit.musicItem, notify: false };
+            }
             this.sourceRetryTriedHashes.add(plugin.hash);
-            return null;
         }
-        return {
-            result: hit.result,
-            musicItem: hit.musicItem,
-            fallbackFrom: musicItem.platform,
-            notify: true,
-        };
+
+        const selectionIsOriginal = !plugin || plugin.hash === identity.hash;
+        if (selectionIsOriginal && identity.hash && skipped(identity.hash)) return null;
+        if (!selectionIsOriginal && !this.canTryOriginal(identity)) return null;
+        const direct = await this.withTimeout(
+            this.resolveMediaSource(musicItem, quality),
+            TrackPlayer.SOURCE_RESOLVE_TIMEOUT_MS,
+        );
+        if (attempt !== this.playbackAttempt) return null;
+        if (direct?.url) return { result: direct, musicItem, notify: false };
+        if (identity.hash) this.sourceRetryTriedHashes.add(identity.hash);
+        return null;
+    }
+
+    private canTryOriginal(identity: { key: string; hash: string }): boolean {
+        if (identity.hash) return this.canTryPlugin(identity.hash);
+        return (
+            !this.sourceRetryTriedHashes.has(identity.key) && !this.isSourceUnhealthy(identity.key)
+        );
     }
 
     private configuredPlaybackPlugin(): IPlugin.IPluginDelegate | null {
@@ -1561,10 +1630,17 @@ class TrackPlayer {
         return true;
     }
 
-    private rememberActiveSource(musicItem: IMusic.IMusicItem): void {
+    private rememberActiveSource(musicItem: IMusic.IMusicItem, url?: string): void {
         const identity = this.sourceIdentity(musicItem);
         this.activeSourceKey = identity.key;
         this.activeSourceHash = identity.hash;
+        this.activePlaybackItem = musicItem;
+        if (url && url !== this.activeSourceUrl) {
+            this.activeSourceUrl = url;
+            this.throughputNoted = false;
+            this.throughputPending = false;
+            this.throughputTriedAt = 0;
+        }
     }
 
     private armPlaybackStartWatch(musicItem: IMusicItemSlim, attempt: number): void {
@@ -1753,14 +1829,26 @@ class TrackPlayer {
         notify = true,
         toastKey = 'playback.source_fallback_toast',
     ): void {
-        const originalLabel = shortPlatformName(originalPlatform) || originalPlatform || '';
-        const platformLabel = shortPlatformName(platform) || platform;
+        const playingPlugin = pluginManager.getPluginByHash(this.activeSourceHash);
+        const platformLabel = playingPlugin?.platform || shortPlatformName(platform) || platform;
+        const originalPlugin = originalPlatform
+            ? pluginManager.getPluginByPlatform(originalPlatform)
+            : undefined;
+        const originalLabel =
+            (originalPlugin && originalPlatform && originalPlugin.platform !== platformLabel
+                ? originalPlugin.platform
+                : '') ||
+            shortPlatformName(originalPlatform) ||
+            originalPlatform ||
+            '';
         const fallback =
             !!originalPlatform && originalPlatform !== platform && originalLabel !== platformLabel;
         store.set(playbackSourceAtom, {
-            platform,
+            platform: platformLabel,
+            pluginHash: this.activeSourceHash,
+            playbackItem: this.activePlaybackItem ?? undefined,
             fallback,
-            originalPlatform: fallback ? originalPlatform : undefined,
+            originalPlatform: fallback ? originalLabel : undefined,
         });
         if (!fallback || !notify) return;
         const noticeKey = `${originalLabel}\0${platformLabel}`;

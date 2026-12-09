@@ -66,11 +66,6 @@ jobs:
                       rust_target: 'aarch64-apple-darwin,x86_64-apple-darwin'
                       args: '--target universal-apple-darwin'
                       artifact: 'AnhePlayer-Tauri-macOS'
-                    - name: linux
-                      platform: 'ubuntu-24.04'
-                      rust_target: 'x86_64-unknown-linux-gnu'
-                      args: ''
-                      artifact: 'AnhePlayer-Tauri-Linux'
 
         runs-on: ${{ matrix.platform }}
         steps:
@@ -88,22 +83,6 @@ jobs:
                   node-version: 22
                   cache: 'pnpm'
 
-            - name: Install Linux system dependencies
-              if: matrix.platform == 'ubuntu-24.04'
-              run: |
-                  sudo apt-get update
-                  sudo apt-get install -y \
-                    libwebkit2gtk-4.1-dev \
-                    build-essential \
-                    curl \
-                    wget \
-                    file \
-                    libxdo-dev \
-                    libssl-dev \
-                    libayatana-appindicator3-dev \
-                    librsvg2-dev \
-                    patchelf
-
             - name: Install Rust stable
               uses: dtolnay/rust-toolchain@stable
               with:
@@ -120,7 +99,6 @@ jobs:
             - name: Build Tauri App
               env:
                   NO_STRIP: 'true'
-                  APPIMAGE_EXTRACT_AND_RUN: '1'
               run: pnpm tauri build ${{ matrix.args }}
 
             - name: Upload Windows Artifacts
@@ -140,17 +118,6 @@ jobs:
                   name: ${{ matrix.artifact }}
                   path: |
                       src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
-                  if-no-files-found: error
-
-            - name: Upload Linux Artifacts
-              uses: actions/upload-artifact@v4
-              if: matrix.name == 'linux'
-              with:
-                  name: ${{ matrix.artifact }}
-                  path: |
-                      src-tauri/target/release/bundle/appimage/*.AppImage
-                      src-tauri/target/release/bundle/deb/*.deb
-                      src-tauri/target/release/bundle/rpm/*.rpm
                   if-no-files-found: error
 
     build-android:
@@ -270,7 +237,4 @@ jobs:
                       release-assets/**/*.exe
                       release-assets/**/*.msi
                       release-assets/**/*.dmg
-                      release-assets/**/*.AppImage
-                      release-assets/**/*.deb
-                      release-assets/**/*.rpm
                       release-assets/**/*.apk

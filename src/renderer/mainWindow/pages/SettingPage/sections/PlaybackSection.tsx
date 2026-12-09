@@ -10,8 +10,16 @@ import { SettingRow } from '../components/SettingRow';
 import { Select } from '@renderer/mainWindow/components/ui/Select';
 import { Toggle } from '@renderer/mainWindow/components/ui/Toggle';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
-import { useSortedSearchablePlugins } from '@infra/pluginManager/renderer/hooks';
+import {
+    usePlaybackThroughputRevision,
+    usePluginMeta,
+    useSortedSearchablePlugins,
+} from '@infra/pluginManager/renderer/hooks';
 import { pluginPlatformLabel } from '@infra/pluginManager/common/pluginIdentity';
+import {
+    formatPlaybackThroughput,
+    getPluginPlaybackThroughput,
+} from '@infra/pluginManager/common/playbackLatency';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import appConfig from '@infra/appConfig/renderer';
 import { getFacets, type IRadioBrowserFacets } from '@infra/radioBrowser/renderer';
@@ -34,8 +42,12 @@ export function PlaybackSection() {
         'playMusic.defaultPlaybackPlugin',
     );
     const [searchSourceMode, setSearchSourceMode] = useConfigValue('playMusic.searchSourceMode');
-    const searchablePlugins = useSortedSearchablePlugins('music').filter((plugin) =>
-        plugin.supportedMethod.includes('getMediaSource'),
+    const pluginMeta = usePluginMeta();
+    const speedRevision = usePlaybackThroughputRevision();
+    const searchablePlugins = useSortedSearchablePlugins('music').filter(
+        (plugin) =>
+            plugin.supportedMethod.includes('getMediaSource') &&
+            pluginMeta[plugin.hash]?.playbackEnabled !== false,
     );
     const [rejectShortPreview, setRejectShortPreview] = useConfigValue(
         'playMusic.rejectShortPreview',
@@ -215,9 +227,17 @@ export function PlaybackSection() {
     const defaultPlatformOptions = useMemo(
         () => [
             { value: '', label: t('settings.playback.follow_song_platform') },
-            ...officialPlatformOptions,
+            ...officialPlatformOptions.map((option) => {
+                const speed = getPluginPlaybackThroughput(option.value);
+                return speed
+                    ? {
+                          ...option,
+                          label: `${option.label} · ${formatPlaybackThroughput(speed.bytesPerSec)}`,
+                      }
+                    : option;
+            }),
         ],
-        [officialPlatformOptions, t],
+        [officialPlatformOptions, speedRevision, t],
     );
     const defaultPlatformValue = defaultPlatformOptions.some(
         (option) => option.value === defaultPlaybackPlugin,

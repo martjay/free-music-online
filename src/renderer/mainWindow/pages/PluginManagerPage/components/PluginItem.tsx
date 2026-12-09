@@ -20,6 +20,11 @@ import { Toggle } from '@renderer/mainWindow/components/ui/Toggle';
 import { showModal } from '@renderer/mainWindow/components/ui/Modal/modalManager';
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import pluginManager from '@infra/pluginManager/renderer';
+import { usePlaybackThroughputRevision } from '@infra/pluginManager/renderer/hooks';
+import {
+    formatPlaybackThroughput,
+    getPluginPlaybackThroughput,
+} from '@infra/pluginManager/common/playbackLatency';
 import { pluginPlatformLabel } from '@infra/pluginManager/common/pluginIdentity';
 import type { IPluginAvailabilityResult } from '@infra/pluginManager/renderer';
 import { cn } from '@common/cn';
@@ -119,6 +124,8 @@ export const PluginItemCard = memo(function PluginItemCard({
     dragListeners,
 }: PluginItemCardProps) {
     const { t } = useTranslation();
+    usePlaybackThroughputRevision();
+    const throughput = getPluginPlaybackThroughput(plugin.hash);
 
     const capabilities = useMemo(() => {
         const labels = plugin.supportedMethod
@@ -164,6 +171,18 @@ export const PluginItemCard = memo(function PluginItemCard({
                             {pluginPlatformLabel(plugin)}
                         </h3>
                         <AvailabilityBadge availability={availability} />
+                        {throughput && (
+                            <Badge
+                                variant="tint"
+                                title={t('plugin.playback_speed_hint', {
+                                    count: throughput.samples,
+                                })}
+                            >
+                                {t('plugin.playback_speed', {
+                                    speed: formatPlaybackThroughput(throughput.bytesPerSec),
+                                })}
+                            </Badge>
+                        )}
                         {plugin.version && (
                             <span className="p-plugin-manager__item-version">
                                 {t('plugin.version_label', {

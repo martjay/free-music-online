@@ -21,7 +21,6 @@ lines.push(`- Windows 安装版（推荐）：\`FreeMusicOnline_${info.version}_
 lines.push(`- Windows MSI：\`FreeMusicOnline_${info.version}_x64_en-US.msi\``);
 lines.push(`- Android APK（arm64）：\`FreeMusicOnline_${info.version}.apk\``);
 lines.push(`- macOS（通用安装包）：\`FreeMusicOnline_${info.version}_universal.dmg\``);
-lines.push(`- Linux：\`FreeMusicOnline_${info.version}_amd64.deb\` / \`.AppImage\` / \`.rpm\``);
 
 const outPath = path.join(root, 'release-notes.md');
 fs.writeFileSync(outPath, lines.join('\n') + '\n', 'utf-8');

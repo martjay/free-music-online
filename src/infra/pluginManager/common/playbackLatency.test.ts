@@ -26,3 +26,15 @@ test('without a played source, measured platforms stay ahead of the song platfor
     const original = playbackSourceRank('netease', 'netease', none, null);
     assert.ok(measured < original);
 });
+
+test('a measured download speed stays ahead of a faster ping', () => {
+    const slowDownload = playbackSourceRank('kuwo', 'netease', proven, 200, 200_000);
+    const fastPing = playbackSourceRank('kugou', 'netease', proven, 80, null);
+    assert.ok(slowDownload < fastPing);
+});
+
+test('faster download speeds are tried first', () => {
+    const faster = playbackSourceRank('qq', 'netease', proven, 900, 1_500_000);
+    const slower = playbackSourceRank('kuwo', 'netease', proven, 100, 400_000);
+    assert.ok(faster < slower);
+});

@@ -57,8 +57,12 @@ export const currentLyricAtom: PrimitiveAtom<ICurrentLyric | null> = atom(
 
 /** 实际播放来源：自动换源后会与当前歌曲平台不同 */
 export interface IPlaybackSourceInfo {
-    /** 实际提供音频的平台 */
+    /** 实际出声的插件平台名，带脚本名时保留，供播放栏原样显示 */
     platform: string;
+    /** 实际取流的插件。下载同一首歌时沿用它。 */
+    pluginHash: string;
+    /** 实际取到地址的那条曲目。换源后编号可能和队列里的不一样。 */
+    playbackItem?: IMusic.IMusicItem;
     /** 是否为播放失败后的自动换源 */
     fallback: boolean;
     /** 原歌曲平台（自动换源时记录） */

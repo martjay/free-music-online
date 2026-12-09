@@ -448,21 +448,77 @@ impl Write for CacheWriter {
     }
 }
 
+/// 一次网络读流的测速。缓存命中不创建它，失败的响应也不计入。
+pub struct NetworkMeter {
+    url: String,
+    bytes: u64,
+    busy: std::time::Duration,
+    failed: bool,
+}
+
+impl NetworkMeter {
+    pub fn new(url: String, status_ok: bool) -> Self {
+        Self {
+            url,
+            bytes: 0,
+            busy: std::time::Duration::ZERO,
+            failed: !status_ok,
+        }
+    }
+
+    fn fail(&mut self) {
+        self.failed = true;
+    }
+}
+
+impl Drop for NetworkMeter {
+    fn drop(&mut self) {
+        // 不足 128KB 的探测或中断不代表这条线路的下载速度。
+        if self.failed || self.bytes < 128 * 1024 {
+            return;
+        }
+        let elapsed_ms = self.busy.as_millis().max(1);
+        let bytes_per_sec = (self.bytes as u128 * 1000 / elapsed_ms) as u64;
+        if bytes_per_sec == 0 {
+            return;
+        }
+        super::forwarder::publish_network_speed(self.url.clone(), bytes_per_sec);
+    }
+}
+
 /// 转发响应与落盘同步进行的读包装。
 pub struct CachedStream<R: Read> {
     inner: R,
     writer: Option<CacheWriter>,
+    meter: Option<NetworkMeter>,
 }
 
 impl<R: Read> CachedStream<R> {
-    pub fn new(inner: R, writer: Option<CacheWriter>) -> Self {
-        Self { inner, writer }
+    pub fn with_meter(inner: R, writer: Option<CacheWriter>, meter: Option<NetworkMeter>) -> Self {
+        Self {
+            inner,
+            writer,
+            meter,
+        }
     }
 }
 
 impl<R: Read> Read for CachedStream<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let read = self.inner.read(buf)?;
+        let started = std::time::Instant::now();
+        let read = match self.inner.read(buf) {
+            Ok(read) => read,
+            Err(err) => {
+                if let Some(meter) = self.meter.as_mut() {
+                    meter.fail();
+                }
+                return Err(err);
+            }
+        };
+        if let Some(meter) = self.meter.as_mut() {
+            meter.busy += started.elapsed();
+            meter.bytes += read as u64;
+        }
         if read > 0 {
             if let Some(writer) = self.writer.as_mut() {
                 let _ = writer.write(&buf[..read]);

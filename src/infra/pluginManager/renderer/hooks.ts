@@ -13,10 +13,14 @@
  *   useSortedSearchablePlugins(searchType?) — 支持搜索的插件（可选按搜索类型过滤，按 order 排序）
  */
 
-import { useMemo } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import { useAtomValue } from 'jotai/react';
 import { pluginsAtom, pluginMetaAtom, pluginAvailabilityAtom } from './store';
 import { sortByPluginOrder } from '../common/sortByOrder';
+import {
+    getPlaybackThroughputRevision,
+    subscribePlaybackThroughput,
+} from '../common/playbackLatency';
 
 // ─── 基础 Hooks ───
 
@@ -91,5 +95,14 @@ export function useSortedSearchablePlugins(
                 meta,
             ),
         [plugins, meta, supportedSearchType, enabledOnly],
+    );
+}
+
+/** 播放下载速度有新记录时让设置和插件列表重绘。 */
+export function usePlaybackThroughputRevision(): number {
+    return useSyncExternalStore(
+        subscribePlaybackThroughput,
+        getPlaybackThroughputRevision,
+        () => 0,
     );
 }

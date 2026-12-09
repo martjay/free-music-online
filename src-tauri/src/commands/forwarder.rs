@@ -24,6 +24,34 @@ use tauri::{AppHandle, Emitter, Manager};
 #[derive(Default)]
 pub struct ForwarderPortState(pub AtomicU16);
 
+static NETWORK_SPEEDS: std::sync::Mutex<Option<HashMap<String, u64>>> = std::sync::Mutex::new(None);
+
+/// 记下一次成功的网络读流速度（字节/秒）。缓存命中和失败响应不调用。
+pub fn publish_network_speed(url: String, bytes_per_sec: u64) {
+    if url.is_empty() || bytes_per_sec == 0 {
+        return;
+    }
+    let Ok(mut guard) = NETWORK_SPEEDS.lock() else {
+        return;
+    };
+    let speeds = guard.get_or_insert_with(HashMap::new);
+    speeds.insert(url, bytes_per_sec);
+    if speeds.len() > 32 {
+        let overflow = speeds.len() - 32;
+        let stale: Vec<String> = speeds.keys().take(overflow).cloned().collect();
+        for key in stale {
+            speeds.remove(&key);
+        }
+    }
+}
+
+/// 查询某个播放地址最近一次成功下载的速度。没有记录时返回空。
+#[tauri::command]
+pub fn forwarder_transfer_speed(url: String) -> Option<u64> {
+    let guard = NETWORK_SPEEDS.lock().ok()?;
+    guard.as_ref()?.get(&url).copied()
+}
+
 /// 本地文件端点访问令牌状态（每进程随机生成）
 pub struct ForwarderLocalTokenState(pub String);
 
@@ -359,7 +387,16 @@ fn handle_request(request: tiny_http::Request, _app: AppHandle, expected_token: 
             }
         }
     }
-    let body = crate::commands::stream_cache::CachedStream::new(response, writer);
+    let status_ok = matches!(status, 200 | 206);
+    let meter = if public_only {
+        None
+    } else {
+        Some(crate::commands::stream_cache::NetworkMeter::new(
+            target_url,
+            status_ok,
+        ))
+    };
+    let body = crate::commands::stream_cache::CachedStream::with_meter(response, writer, meter);
 
     // reqwest blocking Response 实现 Read，作为数据源流式转发
     let tiny_response = tiny_http::Response::new(

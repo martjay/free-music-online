@@ -12,7 +12,6 @@ import {
     Maximize2,
     Shuffle,
     CircleCheckBig,
-    ArrowRightLeft,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { DesktopLyric } from '@renderer/common/icons';
@@ -41,6 +40,7 @@ import { ProgressBar, TimeDisplay } from './ProgressBar';
 import VolumePopover from './VolumePopover';
 import SpeedPopover from './SpeedPopover';
 import QualityPopover from './QualityPopover';
+import SourceSwitchButton from './SourceSwitchButton';
 import './index.scss';
 
 // ─── PlayerBar ───
@@ -79,9 +79,9 @@ export default function PlayerBar() {
         }
     }, [isRadio]);
 
-    // 优先展示实际播放来源：自动换源后可能与歌曲原始平台不同
-    const displayPlatform = shortPlatformName(playbackSource?.platform ?? currentMusic?.platform);
-    const originalPlatform = shortPlatformName(playbackSource?.originalPlatform);
+    // 播放栏显示实际出声的插件名。自动换源后这里和歌曲自带平台不同。
+    const displayPlatform = playbackSource?.platform || shortPlatformName(currentMusic?.platform);
+    const originalPlatform = playbackSource?.originalPlatform ?? '';
     const sourceFallback = playbackSource?.fallback ?? false;
 
     const { Icon: RepeatIcon, tipKey: repeatTipKey } = REPEAT_MODE_MAP[repeatMode];
@@ -175,15 +175,9 @@ export default function PlayerBar() {
                                                 <CircleCheckBig size={14} />
                                             </span>
                                         )}
-                                        <button
-                                            className="l-player-bar__ctrl-btn"
-                                            type="button"
-                                            title={t('playback.switch_source')}
-                                            aria-label={t('playback.switch_source')}
-                                            onClick={() => trackPlayer.switchSource()}
-                                        >
-                                            <ArrowRightLeft size={14} />
-                                        </button>
+                                        <SourceSwitchButton
+                                            currentHash={playbackSource?.pluginHash ?? ''}
+                                        />
                                     </div>
                                     <div className="l-player-bar__divider" />
                                     <TimeDisplay />

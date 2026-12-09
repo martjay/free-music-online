@@ -115,6 +115,7 @@ pub fn run() {
             probe_media_url,
             forwarder_get_port,
             forwarder_get_local_token,
+            forwarder_transfer_speed,
             // Local Music
             local_scan_dir,
             local_parse_meta,
