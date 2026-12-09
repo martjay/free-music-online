@@ -4,6 +4,12 @@
 // NOTE: 歌词窗口浮于桌面，背景不确定，因此颜色值不引用主题 token 而使用固定值。
 // 通过自定义属性集中管理，便于后续主题化。
 
+// global.scss 会给 html 铺一层主题底色，歌词窗必须把它也关掉，否则整窗是一块不透明的矩形。
+html[data-window='lyric'] {
+    background: transparent;
+    background-color: transparent;
+}
+
 body[data-window='lyric'] {
     background: transparent;
     background-color: transparent;

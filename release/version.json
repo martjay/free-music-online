@@ -1,9 +1,8 @@
 {
-    "version": "1.0.61",
+    "version": "1.0.74",
     "changeLog": [
-        "安卓端列表长按弹出右键操作菜单，优化队列抽屉与下载队列交互",
-        "修复安卓端播放已下载歌曲和本地音乐时的卡顿停顿与进度条拖动问题",
-        "新增 GitHub Actions 多平台自动构建与发布（Windows / macOS / Linux / Android）"
+        "桌面歌词失去鼠标焦点后恢复透明背景，不再显示成一块深色方块",
+        "修复锁定桌面歌词后找不到解锁按钮的问题，鼠标移到窗口顶部停留片刻即可看到"
     ],
     "download": [
         "https://github.com/martjay/free-music-online/releases/latest"

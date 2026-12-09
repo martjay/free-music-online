@@ -50,11 +50,22 @@ export default function App() {
         if (!isLocked) setShowToolbar(false);
     }, [isLocked]);
 
+    // 悬停底色只跟"光标还在不在窗内"走。WebView2 在窗口被切走、快速移出或点过别的窗口之后
+    // 偶尔不发 mouseleave，这里补上 mouseout(relatedTarget 为空) 与失焦两条兜底。
     useEffect(() => {
         if (isLocked) return;
-        const onDocLeave = () => setShowToolbar(false);
-        document.addEventListener('mouseleave', onDocLeave);
-        return () => document.removeEventListener('mouseleave', onDocLeave);
+        const hide = () => setShowToolbar(false);
+        const onMouseOut = (event: MouseEvent) => {
+            if (!event.relatedTarget) hide();
+        };
+        document.addEventListener('mouseleave', hide);
+        document.addEventListener('mouseout', onMouseOut);
+        window.addEventListener('blur', hide);
+        return () => {
+            document.removeEventListener('mouseleave', hide);
+            document.removeEventListener('mouseout', onMouseOut);
+            window.removeEventListener('blur', hide);
+        };
     }, [isLocked]);
 
     useEffect(() => {

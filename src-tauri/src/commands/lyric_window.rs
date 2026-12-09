@@ -583,8 +583,9 @@ fn start_locked_hover(app: &AppHandle) {
 
             let over_text = cursor_over_hover_kind(&app_handle, &window, false);
             let over_button = cursor_over_hover_kind(&app_handle, &window, true);
-            // 按钮已经出现后，经过顶栏去点它时不要把按钮收起来。顶栏本身仍然穿透。
-            let hovered = over_text || over_button || (shown && cursor_over_toolbar_strip(&window));
+            // 锁定瞬间按钮就消失在这一条上，用户会回到原位再找一遍，所以顶栏也算露出条件；
+            // 顶栏本身仍然穿透，只有光标真正落到解锁按钮上才取消穿透。
+            let hovered = over_text || over_button || cursor_over_toolbar_strip(&window);
             let now = Instant::now();
             if hovered {
                 outside_since = None;
