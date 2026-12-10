@@ -48,6 +48,17 @@ function splitSongTitle(value: string): { base: string; version: string } {
     };
 }
 
+const VARIANT_MARK =
+    /(?:^|[^a-z])(?:dj|remix|cover|bootleg|karaoke|live|inst)(?![a-z])|翻唱|改编|伴奏|现场|卡拉|纯音乐|加速|减速|慢摇|抖音|铃声|重制|男声版|女声版|热播/i;
+
+/** 候选歌名多了 DJ、改编、翻唱、现场这类标记，而原歌名没有，就不是同一条录音。 */
+export function isUnwantedVariant(sourceTitle: string, candidateTitle: string): boolean {
+    const source = sourceTitle.toLowerCase();
+    const candidate = candidateTitle.toLowerCase();
+    const marks = candidate.match(VARIANT_MARK) ?? [];
+    return marks.some((mark) => !source.includes(mark.toLowerCase()));
+}
+
 function compactTitle(value: string): string {
     return value
         .toLowerCase()

@@ -1,8 +1,7 @@
 {
-    "version": "1.0.79",
+    "version": "1.0.80",
     "changeLog": [
-        "修改默认播放平台后，正在听的歌会立刻换到新选的平台",
-        "换源列表盖在歌单上面，可以用滚轮和滚动条浏览，鼠标停在某一项上会高亮"
+        "播放官方榜时按歌名、歌手和专辑对应原曲，不再把 DJ、改编和翻唱当成同一首"
     ],
     "download": [
         "https://github.com/martjay/free-music-online/releases/latest"

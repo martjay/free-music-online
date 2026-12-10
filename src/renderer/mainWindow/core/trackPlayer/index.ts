@@ -7,7 +7,7 @@
 import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
 import type { IAppState } from '@appTypes/infra/appSync';
 import { PlayerState, RepeatMode, QUALITY_KEYS } from '@common/constant';
-import { compositeKey, isSameMedia, isSameSong } from '@common/mediaKey';
+import { compositeKey, isSameMedia, isSameSong, isUnwantedVariant } from '@common/mediaKey';
 import musicItemToSlim from '@common/musicItemToSlim';
 import delay from '@common/delay';
 import throttle from '@common/throttle';
@@ -1740,7 +1740,7 @@ class TrackPlayer {
     }
 
     private buildAlternativeSearchQuery(musicItem: IMusic.IMusicItem): string {
-        return [musicItem.title, musicItem.artist].filter(Boolean).join(' ');
+        return [musicItem.title, musicItem.artist, musicItem.album].filter(Boolean).join(' ');
     }
 
     private pickBestAlternativeMusicItem(
@@ -1765,6 +1765,8 @@ class TrackPlayer {
         sourceMusic: IMusic.IMusicItem,
         candidate: IMusic.IMusicItem,
     ): number {
+        if (isUnwantedVariant(sourceMusic.title ?? '', candidate.title ?? '')) return 0;
+
         const sourceTitle = this.normalizeCompareText(sourceMusic.title);
         const candidateTitle = this.normalizeCompareText(candidate.title);
         if (!sourceTitle || !candidateTitle) return 0;
@@ -1774,16 +1776,19 @@ class TrackPlayer {
             score += 6;
         } else if (sourceTitle.includes(candidateTitle) || candidateTitle.includes(sourceTitle)) {
             score += 4;
+        } else {
+            return 0;
         }
 
-        if (this.hasArtistOverlap(sourceMusic.artist, candidate.artist)) {
-            score += 3;
-        }
+        const sourceHasArtist = this.splitArtists(sourceMusic.artist).length > 0;
+        const artistMatched = this.hasArtistOverlap(sourceMusic.artist, candidate.artist);
+        if (sourceHasArtist && !artistMatched) return 0;
+        if (artistMatched) score += 3;
 
         const sourceAlbum = this.normalizeCompareText(sourceMusic.album);
         const candidateAlbum = this.normalizeCompareText(candidate.album);
-        if (sourceAlbum && candidateAlbum && sourceAlbum === candidateAlbum) {
-            score += 1;
+        if (sourceAlbum && candidateAlbum) {
+            score += sourceAlbum === candidateAlbum ? 4 : -6;
         }
 
         if (sourceMusic.duration && candidate.duration) {
@@ -1978,6 +1983,16 @@ class TrackPlayer {
                 isHls: station.radioBrowser?.isHls === true,
                 publicOnly: true,
             };
+        }
+
+        if (String(musicItem.id).startsWith('official:')) {
+            const plugin =
+                pluginManager.getPluginByPlatform(musicItem.platform) ??
+                this.configuredPlaybackPlugin();
+            if (!plugin) return null;
+            const found = await this.searchAlternativeMusicItem(musicItem, plugin);
+            if (!found || String(found.id).startsWith('official:')) return null;
+            musicItem = found;
         }
 
         if (musicItem.platform === 'wy') {
