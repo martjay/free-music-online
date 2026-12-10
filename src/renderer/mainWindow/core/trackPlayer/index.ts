@@ -250,7 +250,8 @@ class TrackPlayer {
     private lastProgressTime = 0;
     private stallRetryNotBefore = 0;
     private stallArmedAt = 0;
-    private static readonly STALL_SWITCH_MS = 4000;
+    /** 缓冲追不上时进度会停几秒。4 秒就换源会把这次停顿拉长，死链才换。 */
+    private static readonly STALL_SWITCH_MS = 15_000;
     private static readonly SOURCE_UNHEALTHY_MS = 8 * 60 * 1000;
     private static readonly SOURCE_RESOLVE_TIMEOUT_MS = 5000;
     private static readonly PLAYBACK_START_TIMEOUT_MS = 5000;
@@ -389,12 +390,15 @@ class TrackPlayer {
             if (!this.isCurrentMusic(target) || attempt !== this.playbackAttempt) return null;
             this.audioController.setTrackSource(currentResult, currentItem);
 
-            const limit = !allowSwitch || isLive ? null : this.shortPreviewLimitSec();
-            if (!limit) break;
+            if (!allowSwitch || isLive) break;
+            const limit = this.shortPreviewLimitSec();
 
             const duration = await this.audioController.waitForDuration(1000);
             if (!this.isCurrentMusic(target) || attempt !== this.playbackAttempt) return null;
-            if (duration === null || duration > limit) break;
+            const tooShort = limit !== null && duration !== null && duration <= limit;
+            const tooLong =
+                duration !== null && this.durationFarLonger(original.duration, duration);
+            if (duration === null || (!tooShort && !tooLong)) break;
 
             const identity = this.sourceIdentity(currentItem);
             if (identity.hash) this.previewSkipHashes.add(identity.hash);
@@ -1394,12 +1398,6 @@ class TrackPlayer {
             if (state === PlayerState.Buffering && liveTime < 0.5 && progress.currentTime < 0.5) {
                 return;
             }
-            if (
-                Number.isFinite(progress.duration) &&
-                progress.duration - progress.currentTime < 1.5
-            ) {
-                return;
-            }
             if (!this.lastProgressAt) {
                 this.lastProgressAt = Date.now();
                 return;
@@ -1444,7 +1442,7 @@ class TrackPlayer {
         if (preferred) return preferred;
 
         const identity = this.sourceIdentity(musicItem);
-        for (const plugin of this.fallbackPlugins(musicItem)) {
+        for (const plugin of this.fallbackPlugins(musicItem).slice(0, 3)) {
             if (attempt !== this.playbackAttempt) return null;
             const hit = await this.withTimeout(
                 this.resolvePluginSource(musicItem, plugin),
@@ -1490,9 +1488,12 @@ class TrackPlayer {
         if (plugins.length === 0 || attempt !== this.playbackAttempt) return null;
 
         // 按检测延迟从快到慢逐个调用。并行抢最先返回的结果会让平台来回换。
-        for (const plugin of plugins) {
+        for (const plugin of plugins.slice(0, 3)) {
             if (attempt !== this.playbackAttempt) return null;
-            const hit = await this.withTimeout(this.resolvePluginSource(sourceMusic, plugin), 6000);
+            const hit = await this.withTimeout(
+                this.resolvePluginSource(sourceMusic, plugin),
+                TrackPlayer.SOURCE_RESOLVE_TIMEOUT_MS,
+            );
             if (attempt !== this.playbackAttempt) return null;
             if (hit) return hit;
         }
@@ -1550,7 +1551,10 @@ class TrackPlayer {
         const selectedOther = !!plugin && plugin.hash !== identity.hash && !skipped(plugin.hash);
 
         if (selectedOther && plugin) {
-            const hit = await this.withTimeout(this.resolvePluginSource(musicItem, plugin), 6000);
+            const hit = await this.withTimeout(
+                this.resolvePluginSource(musicItem, plugin),
+                TrackPlayer.SOURCE_RESOLVE_TIMEOUT_MS,
+            );
             if (attempt !== this.playbackAttempt) return null;
             if (hit?.result?.url) {
                 return { result: hit.result, musicItem: hit.musicItem, notify: false };
@@ -1701,13 +1705,7 @@ class TrackPlayer {
         sourceMusic: IMusic.IMusicItem,
         plugin: IPlugin.IPluginDelegate,
     ): Promise<IMusic.IMusicItem | null> {
-        const searched = await this.searchAlternativeMusicItem(sourceMusic, plugin);
-        if (searched) return searched;
-
-        return {
-            ...sourceMusic,
-            platform: plugin.platform,
-        };
+        return this.searchAlternativeMusicItem(sourceMusic, plugin);
     }
 
     private async searchAlternativeMusicItem(
@@ -1740,7 +1738,10 @@ class TrackPlayer {
     }
 
     private buildAlternativeSearchQuery(musicItem: IMusic.IMusicItem): string {
-        return [musicItem.title, musicItem.artist, musicItem.album].filter(Boolean).join(' ');
+        const artist = String(musicItem.artist ?? '')
+            .split(/\/|、|,|，|;|；|&|＆/)[0]
+            ?.trim();
+        return [musicItem.title, artist].filter(Boolean).join(' ');
     }
 
     private pickBestAlternativeMusicItem(
@@ -1771,14 +1772,10 @@ class TrackPlayer {
         const candidateTitle = this.normalizeCompareText(candidate.title);
         if (!sourceTitle || !candidateTitle) return 0;
 
-        let score = 0;
-        if (sourceTitle === candidateTitle) {
-            score += 6;
-        } else if (sourceTitle.includes(candidateTitle) || candidateTitle.includes(sourceTitle)) {
-            score += 4;
-        } else {
-            return 0;
-        }
+        if (sourceTitle !== candidateTitle) return 0;
+        let score = 6;
+
+        if (isUnwantedVariant('', candidate.album ?? '')) return 0;
 
         const sourceHasArtist = this.splitArtists(sourceMusic.artist).length > 0;
         const artistMatched = this.hasArtistOverlap(sourceMusic.artist, candidate.artist);
@@ -1787,16 +1784,19 @@ class TrackPlayer {
 
         const sourceAlbum = this.normalizeCompareText(sourceMusic.album);
         const candidateAlbum = this.normalizeCompareText(candidate.album);
-        if (sourceAlbum && candidateAlbum) {
-            score += sourceAlbum === candidateAlbum ? 4 : -6;
+        if (sourceAlbum && candidateAlbum && sourceAlbum === candidateAlbum) {
+            score += 4;
         }
 
+        if (this.durationFarLonger(sourceMusic.duration, candidate.duration)) return 0;
+
         if (sourceMusic.duration && candidate.duration) {
-            const diff = Math.abs(sourceMusic.duration - candidate.duration);
-            if (diff <= 3) {
-                score += 2;
-            } else if (diff <= 10) {
-                score += 1;
+            const sourceDuration = this.durationSeconds(sourceMusic.duration);
+            const candidateDuration = this.durationSeconds(candidate.duration);
+            if (sourceDuration && candidateDuration) {
+                const diff = Math.abs(sourceDuration - candidateDuration);
+                if (diff <= 3) score += 2;
+                else if (diff <= 10) score += 1;
             }
         }
 
@@ -1809,13 +1809,28 @@ class TrackPlayer {
         if (sourceArtists.length === 0 || candidateArtists.length === 0) return false;
 
         return sourceArtists.some((source) =>
-            candidateArtists.some(
-                (candidate) =>
-                    source === candidate ||
-                    source.includes(candidate) ||
-                    candidate.includes(source),
-            ),
+            candidateArtists.some((candidate) => this.artistNamesClose(source, candidate)),
         );
+    }
+
+    private artistNamesClose(left: string, right: string): boolean {
+        if (left === right) return true;
+        const [shorter, longer] = left.length <= right.length ? [left, right] : [right, left];
+        if (shorter.length < 4 || shorter.length < longer.length * 0.5) return false;
+        return longer.includes(shorter);
+    }
+
+    private durationSeconds(value?: number): number | null {
+        if (!value || !Number.isFinite(value) || value <= 0) return null;
+        return value > 10_000 ? value / 1000 : value;
+    }
+
+    /** 原曲已经是完整长度时，长出一大截的结果多半是有声书或合集，不能当成同一首。 */
+    private durationFarLonger(expected?: number, actual?: number): boolean {
+        const source = this.durationSeconds(expected);
+        const candidate = this.durationSeconds(actual);
+        if (!source || !candidate || source < 90) return false;
+        return candidate > source + 45 && candidate > source * 1.25;
     }
 
     private splitArtists(artist?: string): string[] {
@@ -1986,6 +2001,23 @@ class TrackPlayer {
         }
 
         if (String(musicItem.id).startsWith('official:')) {
+            const neteaseId = String(
+                musicItem.songId ?? String(musicItem.id).split(':').pop() ?? '',
+            );
+            if (/^\d+$/.test(neteaseId)) {
+                try {
+                    const neteaseSource = await neteaseAccount.getMusicUrl(neteaseId, quality);
+                    if (neteaseSource?.url) {
+                        return {
+                            url: neteaseSource.url,
+                            quality: neteaseSource.quality,
+                            headers: neteaseSource.headers,
+                        };
+                    }
+                } catch {
+                    // 未登录或只有试听时，再按歌名去插件里找完整版
+                }
+            }
             const plugin =
                 pluginManager.getPluginByPlatform(musicItem.platform) ??
                 this.configuredPlaybackPlugin();
