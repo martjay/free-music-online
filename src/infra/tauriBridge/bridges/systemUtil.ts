@@ -2,7 +2,6 @@
  * Tauri 桥接：systemUtil
  */
 import { compare } from 'compare-versions';
-import appConfig from '@infra/appConfig/renderer';
 import { CONTEXT_BRIDGE_KEY, updateSources } from '@infra/systemUtil/common/constant';
 import type { IUpdateInfo } from '@appTypes/infra/systemUtil';
 import { tauriInvoke } from '../ipc';
@@ -15,6 +14,8 @@ async function checkUpdateImpl(): Promise<IUpdateInfo> {
     const currentVersion = ((globalThis as any).globalContext?.appVersion as string) || '0.0.0';
     const info: IUpdateInfo = { version: currentVersion };
 
+    // 不能在桥接模块顶层引入 appConfig。桥接要先挂到 window，配置模块才会读到它。
+    const { default: appConfig } = await import('@infra/appConfig/renderer');
     const useMirror = appConfig.getConfigByKey('normal.useGithubMirror') !== false;
     for (const source of updateSources(useMirror)) {
         try {
