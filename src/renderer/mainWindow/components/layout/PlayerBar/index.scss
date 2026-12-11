@@ -535,4 +535,14 @@
         font-size: var(--text-caption-size);
         white-space: nowrap;
     }
+
+    &__spin {
+        animation: l-player-bar-spin 0.8s linear infinite;
+    }
+}
+
+@keyframes l-player-bar-spin {
+    to {
+        transform: rotate(360deg);
+    }
 }

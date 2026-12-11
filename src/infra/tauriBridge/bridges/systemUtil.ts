@@ -2,7 +2,8 @@
  * Tauri 桥接：systemUtil
  */
 import { compare } from 'compare-versions';
-import { CONTEXT_BRIDGE_KEY, UPDATE_SOURCES } from '@infra/systemUtil/common/constant';
+import appConfig from '@infra/appConfig/renderer';
+import { CONTEXT_BRIDGE_KEY, updateSources } from '@infra/systemUtil/common/constant';
 import type { IUpdateInfo } from '@appTypes/infra/systemUtil';
 import { tauriInvoke } from '../ipc';
 
@@ -14,7 +15,8 @@ async function checkUpdateImpl(): Promise<IUpdateInfo> {
     const currentVersion = ((globalThis as any).globalContext?.appVersion as string) || '0.0.0';
     const info: IUpdateInfo = { version: currentVersion };
 
-    for (const source of UPDATE_SOURCES) {
+    const useMirror = appConfig.getConfigByKey('normal.useGithubMirror') !== false;
+    for (const source of updateSources(useMirror)) {
         try {
             const res = await tauriInvoke<{ statusCode: number; body: string }>('http_request', {
                 url: source,

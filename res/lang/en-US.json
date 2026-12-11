@@ -162,7 +162,8 @@
         "switch_source": "Switch source",
         "switch_source_unmeasured": "No record",
         "switch_source_failed": "No other source is available",
-        "source_switch_toast": "\"{{original}}\" is stuttering. Switched to \"{{platform}}\" and continued playback."
+        "source_switch_toast": "\"{{original}}\" is stuttering. Switched to \"{{platform}}\" and continued playback.",
+        "source_not_found": "No enabled source has \"{{title}}\". Playing the next song."
     },
     "lyric": {
         "search": "Search Lyrics",
@@ -397,6 +398,8 @@
             "subtitle": "Startup, Language & Basic Behavior",
             "check_update_label": "Check for updates on startup",
             "check_update_desc": "Automatically detect new versions when app launches",
+            "github_mirror_label": "Update through a mirror",
+            "github_mirror_desc": "Fetch new versions and the installer from a faster mirror",
             "close_behavior_label": "Close button behavior",
             "close_behavior_desc": "Action when clicking close button",
             "exit_app": "Exit application",

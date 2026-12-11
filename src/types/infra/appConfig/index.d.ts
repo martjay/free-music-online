@@ -21,6 +21,8 @@ interface _IAppConfig {
     'normal.closeBehavior': 'exit_app' | 'minimize';
     'normal.maxHistoryLength': number;
     'normal.checkUpdate': boolean;
+    /** 检查更新和下载安装包时优先走国内 GitHub 镜像 */
+    'normal.useGithubMirror': boolean;
     'normal.musicListHideColumns': Array<'duration' | 'platform'>;
     'normal.language': string;
 

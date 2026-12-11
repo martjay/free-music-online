@@ -161,7 +161,8 @@
         "source_fallback_short": "{{original}} → {{platform}}",
         "switch_source": "換源播放",
         "switch_source_failed": "沒有其他可用音源",
-        "source_switch_toast": "「{{original}}」播放卡頓，已換到「{{platform}}」繼續播放"
+        "source_switch_toast": "「{{original}}」播放卡頓，已換到「{{platform}}」繼續播放",
+        "source_not_found": "已開啟的音源裡沒有找到「{{title}}」，已播放下一首"
     },
     "lyric": {
         "search": "搜尋歌詞",
@@ -394,6 +395,8 @@
             "subtitle": "啟動、語言與基礎行為",
             "check_update_label": "啟動時檢查更新",
             "check_update_desc": "應用啟動後自動檢測新版本",
+            "github_mirror_label": "使用鏡像更新",
+            "github_mirror_desc": "透過鏡像取得新版本和安裝包",
             "close_behavior_label": "關閉按鈕行為",
             "close_behavior_desc": "點擊關閉時的操作方式",
             "exit_app": "退出應用",

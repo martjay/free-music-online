@@ -28,6 +28,7 @@ const defaultAppConfig: IAppConfig = {
     'radio.language': '',
     'normal.closeBehavior': 'minimize',
     'normal.checkUpdate': true,
+    'normal.useGithubMirror': true,
     'normal.maxHistoryLength': 30,
     'download.defaultQuality': 'standard',
     'download.whenQualityMissing': 'lower',

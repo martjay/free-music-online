@@ -62,6 +62,7 @@ import {
     qualityAtom,
     currentLyricAtom,
     playbackSourceAtom,
+    type IPlaybackSourceInfo,
 } from './store';
 
 // ─── AppSync 桥接 ───
@@ -254,7 +255,7 @@ class TrackPlayer {
     private static readonly STALL_SWITCH_MS = 15_000;
     private static readonly SOURCE_UNHEALTHY_MS = 8 * 60 * 1000;
     private static readonly SOURCE_RESOLVE_TIMEOUT_MS = 5000;
-    private static readonly PLAYBACK_START_TIMEOUT_MS = 5000;
+    private static readonly PLAYBACK_START_TIMEOUT_MS = 12_000;
     private wakeLock: WakeLockSentinel | null = null;
 
     // ─── 启动恢复 ───
@@ -395,7 +396,12 @@ class TrackPlayer {
 
             const duration = await this.audioController.waitForDuration(1000);
             if (!this.isCurrentMusic(target) || attempt !== this.playbackAttempt) return null;
-            const tooShort = limit !== null && duration !== null && duration <= limit;
+            const expected = this.durationSeconds(original.duration);
+            const matchesKnownLength =
+                expected != null && duration != null && Math.abs(duration - expected) <= 15;
+            // 榜单里本来就不到两分钟的歌，不能因为「短于试听上限」被当成试听丢掉。
+            const tooShort =
+                limit !== null && duration !== null && duration <= limit && !matchesKnownLength;
             const tooLong =
                 duration !== null && this.durationFarLonger(original.duration, duration);
             if (duration === null || (!tooShort && !tooLong)) break;
@@ -532,6 +538,7 @@ class TrackPlayer {
             this.sourceRetryTriedHashes = new Set();
             this.lastProgressAt = Date.now();
             this.lastProgressTime = 0;
+            this.consecutiveErrors = 0;
 
             // 电台使用受控直连源，普通歌曲优先使用已下载的本地文件。
             const quality = this.configuredQuality();
@@ -776,6 +783,29 @@ class TrackPlayer {
         return this.switchToPlugin(targetHash);
     }
 
+    /** 立刻停掉当前声音并进入缓冲，播放按钮和来源名马上有变化。 */
+    private showSourceSwitchPending(plugin?: IPlugin.IPluginDelegate): IPlaybackSourceInfo | null {
+        const previous = store.get(playbackSourceAtom);
+        this.audioController.pause(true);
+        store.set(playerStateAtom, PlayerState.Buffering);
+        if (plugin) {
+            store.set(playbackSourceAtom, {
+                platform: plugin.platform,
+                pluginHash: plugin.hash,
+                fallback: false,
+            });
+        }
+        return previous;
+    }
+
+    private resumeInterruptedSource(previous: IPlaybackSourceInfo | null, resumeAt: number): void {
+        store.set(playbackSourceAtom, previous);
+        this.audioController.play();
+        if (resumeAt > 1) this.seekAfterSourceChange(resumeAt);
+        this.lastProgressAt = Date.now();
+        this.lastProgressTime = resumeAt;
+    }
+
     /** 播放栏点选某个已开启的音源，从当前进度改播这一家。 */
     async switchToPlugin(hash: string): Promise<boolean> {
         const musicItem = store.get(currentMusicAtom);
@@ -789,16 +819,16 @@ class TrackPlayer {
         this.switchingSource = true;
         this.ignorePlayErrorUntil = Date.now() + 8000;
         const resumeAt = store.get(progressAtom).currentTime;
+        const previousSource = this.showSourceSwitchPending(plugin);
         try {
             const sourceMusic = await this.getPlayableMusicItem(musicItem);
             if (!this.isCurrentMusic(musicItem)) return false;
             const attempt = ++this.playbackAttempt;
-            store.set(playerStateAtom, PlayerState.Buffering);
             const hit = await this.withTimeout(this.resolvePluginSource(sourceMusic, plugin), 8000);
             if (!hit?.result.url || !this.isCurrentMusic(musicItem)) {
-                showToast(i18n.t('playback.switch_source_failed'), { type: 'warn' });
-                if (store.get(playerStateAtom) === PlayerState.Buffering) {
-                    store.set(playerStateAtom, PlayerState.Playing);
+                if (this.isCurrentMusic(musicItem)) {
+                    showToast(i18n.t('playback.switch_source_failed'), { type: 'warn' });
+                    this.resumeInterruptedSource(previousSource, resumeAt);
                 }
                 return false;
             }
@@ -811,13 +841,17 @@ class TrackPlayer {
                 false,
                 true,
             );
-            if (!prepared || !this.isCurrentMusic(musicItem)) return false;
+            if (!prepared || !this.isCurrentMusic(musicItem)) {
+                if (this.isCurrentMusic(musicItem)) {
+                    this.resumeInterruptedSource(previousSource, resumeAt);
+                }
+                return false;
+            }
             this.rememberActiveSource(prepared.playbackItem, prepared.result.url);
             this.markPlaybackSource(prepared.playbackItem.platform, sourceMusic.platform, false);
             this.audioController.play();
             if (resumeAt > 1) this.seekAfterSourceChange(resumeAt);
             this.armPlaybackStartWatch(musicItem, attempt);
-            this.consecutiveErrors = 0;
             this.lastProgressAt = Date.now();
             this.lastProgressTime = resumeAt;
             return true;
@@ -1198,13 +1232,16 @@ class TrackPlayer {
         this.resetProgress();
 
         try {
-            await this.recoverFromPlayError(musicItem);
+            await this.recoverFromPlayError(musicItem, _error);
         } finally {
             this.handlingPlayError = false;
         }
     }
 
-    private async recoverFromPlayError(musicItem: IMusicItemSlim | null): Promise<void> {
+    private async recoverFromPlayError(
+        musicItem: IMusicItemSlim | null,
+        error?: unknown,
+    ): Promise<void> {
         if (isRadioBrowserMedia(musicItem)) {
             this.audioController.reset();
             store.set(playerStateAtom, PlayerState.Paused);
@@ -1214,8 +1251,14 @@ class TrackPlayer {
             return;
         }
 
-        if (this.activeSourceHash) this.sourceRetryTriedHashes.add(this.activeSourceHash);
-        this.markSourceUnhealthy(this.activeSourceKey);
+        const failedCurrentSource =
+            !!musicItem &&
+            !!this.activePlaybackItem &&
+            isSameSong(this.activePlaybackItem, musicItem);
+        if (failedCurrentSource && this.activeSourceHash) {
+            this.sourceRetryTriedHashes.add(this.activeSourceHash);
+            this.markSourceUnhealthy(this.activeSourceKey);
+        }
 
         this.consecutiveErrors++;
 
@@ -1238,13 +1281,17 @@ class TrackPlayer {
             // 主路径：跳到下一首
             await delay(500);
             if (musicItem && this.isCurrentMusic(musicItem)) {
+                this.noticeMissingSource(musicItem, error);
                 await this.skipToNext();
             }
         } else if (this.consecutiveErrors >= this.MAX_CONSECUTIVE_ERRORS) {
-            // 安全兜底：连续多次失败，停止播放避免无限循环
-            store.set(playerStateAtom, PlayerState.Paused);
             this.consecutiveErrors = 0;
             this.resetSourceRetryState();
+            if (this.playQueue.queue.length > 1 && musicItem && this.isCurrentMusic(musicItem)) {
+                await this.skipToNext();
+                return;
+            }
+            store.set(playerStateAtom, PlayerState.Paused);
         } else {
             // 单曲队列 / 非 skip 配置，暂停
             store.set(playerStateAtom, PlayerState.Paused);
@@ -1302,7 +1349,6 @@ class TrackPlayer {
         const resumeAt = options?.resumeAt ?? 0;
         if (resumeAt > 1) this.seekAfterSourceChange(resumeAt);
         this.armPlaybackStartWatch(musicItem, attempt);
-        this.consecutiveErrors = 0;
         this.lastProgressAt = Date.now();
         this.lastProgressTime = resumeAt;
         return true;
@@ -1319,10 +1365,12 @@ class TrackPlayer {
         if (this.activeSourceHash) this.sourceRetryTriedHashes.add(this.activeSourceHash);
         this.markSourceUnhealthy(this.activeSourceKey);
         const fromPlatform = store.get(playbackSourceAtom)?.platform ?? musicItem.platform;
+        const previousSource = this.showSourceSwitchPending();
         try {
             if (this.fallbackPlugins(await this.getPlayableMusicItem(musicItem)).length === 0) {
-                if (options.manual) {
+                if (options.manual && this.isCurrentMusic(musicItem)) {
                     showToast(i18n.t('playback.switch_source_failed'), { type: 'warn' });
+                    this.resumeInterruptedSource(previousSource, options.resumeAt);
                 }
                 this.stallRetryNotBefore = Date.now() + 20_000;
                 return false;
@@ -1332,10 +1380,16 @@ class TrackPlayer {
                 fromPlatform,
                 toastKey: 'playback.source_switch_toast',
             });
-            if (!switched && options.manual) {
-                showToast(i18n.t('playback.switch_source_failed'), { type: 'warn' });
+            if (!switched && this.isCurrentMusic(musicItem)) {
+                if (options.manual) {
+                    showToast(i18n.t('playback.switch_source_failed'), { type: 'warn' });
+                    this.resumeInterruptedSource(previousSource, options.resumeAt);
+                } else {
+                    this.stallRetryNotBefore = Date.now() + 20_000;
+                    this.ignorePlayErrorUntil = 0;
+                    void this.handlePlayError(musicItem);
+                }
             }
-            if (!switched) this.stallRetryNotBefore = Date.now() + 20_000;
             return switched;
         } finally {
             this.switchingSource = false;
@@ -1348,6 +1402,7 @@ class TrackPlayer {
             this.lastProgressTime = currentTime;
             this.lastProgressAt = Date.now();
             this.stallArmedAt = 0;
+            this.consecutiveErrors = 0;
         }
         this.notePlaybackThroughput(currentTime);
     }
@@ -1442,7 +1497,7 @@ class TrackPlayer {
         if (preferred) return preferred;
 
         const identity = this.sourceIdentity(musicItem);
-        for (const plugin of this.fallbackPlugins(musicItem).slice(0, 3)) {
+        for (const plugin of this.fallbackPlugins(musicItem)) {
             if (attempt !== this.playbackAttempt) return null;
             const hit = await this.withTimeout(
                 this.resolvePluginSource(musicItem, plugin),
@@ -1661,14 +1716,12 @@ class TrackPlayer {
     }
 
     private armPlaybackStartWatch(musicItem: IMusicItemSlim, attempt: number): void {
+        const baseline = this.lastProgressTime;
         window.setTimeout(() => {
             if (attempt !== this.playbackAttempt || !this.isCurrentMusic(musicItem)) return;
-            if (
-                this.audioController.isOutputStarted ||
-                store.get(playerStateAtom) === PlayerState.Playing ||
-                store.get(progressAtom).currentTime > 0
-            ) {
+            if (this.audioController.currentTime > baseline + 0.2) {
                 this.markSourceHealthy(this.activeSourceKey, this.activeSourceHash);
+                this.consecutiveErrors = 0;
                 return;
             }
             this.handlePlayError(musicItem).catch((err) => {
@@ -1718,30 +1771,63 @@ class TrackPlayer {
             return null;
 
         try {
-            const result = await pluginManager.callPluginMethod({
-                hash: plugin.hash,
-                method: 'search',
-                args: [this.buildAlternativeSearchQuery(sourceMusic), 1, 'music'],
-            });
-            const candidates = (result?.data ?? []) as IMusic.IMusicItem[];
-            const best = this.pickBestAlternativeMusicItem(sourceMusic, candidates);
-            if (!best) return null;
-
-            return {
-                ...best,
-                id: String(best.id),
-                platform: plugin.platform,
-            };
+            for (const query of this.alternativeSearchQueries(sourceMusic)) {
+                const result = await pluginManager.callPluginMethod({
+                    hash: plugin.hash,
+                    method: 'search',
+                    args: [query, 1, 'music'],
+                });
+                const candidates = (result?.data ?? []) as IMusic.IMusicItem[];
+                const best = this.pickBestAlternativeMusicItem(sourceMusic, candidates);
+                if (!best) continue;
+                return {
+                    ...best,
+                    id: String(best.id),
+                    platform: plugin.platform,
+                };
+            }
+            return null;
         } catch {
             return null;
         }
     }
 
-    private buildAlternativeSearchQuery(musicItem: IMusic.IMusicItem): string {
-        const artist = String(musicItem.artist ?? '')
-            .split(/\/|、|,|，|;|；|&|＆/)[0]
-            ?.trim();
-        return [musicItem.title, artist].filter(Boolean).join(' ');
+    /** 先按去掉括号后的歌名加第一位歌手搜，再只搜歌名。括号里的中文副标题单独再搜一次。 */
+    private alternativeSearchQueries(musicItem: IMusic.IMusicItem): string[] {
+        const { main, extra } = this.titleSearchParts(musicItem.title);
+        const artist = this.plainSearchText(
+            String(musicItem.artist ?? '').split(/\/|、|,|，|;|；|&|＆/)[0] ?? '',
+        );
+        const withArtist = [main, artist].filter(Boolean).join(' ');
+        return [...new Set([withArtist, main, extra].filter(Boolean))];
+    }
+
+    /** 括号外是主歌名。括号里如果是副标题而不是 DJ、现场这类标记，也拿去搜。 */
+    private titleSearchParts(title?: string): { main: string; extra: string } {
+        const extras: string[] = [];
+        const main = String(title ?? '').replace(
+            /（([^）]*)）|\(([^)]*)\)|【([^】]*)】|\[([^\]]*)\]/g,
+            (_all, ...groups: string[]) => {
+                const inner = groups.find((item) => item?.trim());
+                if (inner && this.usefulSubtitle(inner)) extras.push(inner);
+                return ' ';
+            },
+        );
+        return { main: this.plainSearchText(main), extra: this.plainSearchText(extras[0] ?? '') };
+    }
+
+    private usefulSubtitle(value: string): boolean {
+        const text = value.trim();
+        if (!text || isUnwantedVariant('', text) || /^feat\.?/i.test(text)) return false;
+        return /[\u4e00-\u9fff]/.test(text) || text.length >= 6;
+    }
+
+    /** 搜索词去掉撇号。插件常把 Don't 拆开，结果页里就没有这首歌。 */
+    private plainSearchText(value?: string): string {
+        return String(value ?? '')
+            .replace(/['’`]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
     }
 
     private pickBestAlternativeMusicItem(
@@ -1774,12 +1860,23 @@ class TrackPlayer {
 
         if (sourceTitle !== candidateTitle) return 0;
         let score = 6;
+        const subtitle = this.normalizeCompareText(this.titleSearchParts(sourceMusic.title).extra);
+        if (subtitle) {
+            const haystack = this.normalizeCompareText(
+                `${candidate.title ?? ''} ${candidate.album ?? ''}`,
+            );
+            if (haystack.includes(subtitle)) score += 4;
+        }
 
         if (isUnwantedVariant('', candidate.album ?? '')) return 0;
 
         const sourceHasArtist = this.splitArtists(sourceMusic.artist).length > 0;
+        const candidateHasArtist = this.splitArtists(candidate.artist).length > 0;
         const artistMatched = this.hasArtistOverlap(sourceMusic.artist, candidate.artist);
-        if (sourceHasArtist && !artistMatched) return 0;
+        // 歌名很短时，歌手对不上就不要硬播。稍长的全名对上了，榜单署名和插件署名经常不是同一套。
+        if (sourceHasArtist && candidateHasArtist && !artistMatched && sourceTitle.length < 8) {
+            return 0;
+        }
         if (artistMatched) score += 3;
 
         const sourceAlbum = this.normalizeCompareText(sourceMusic.album);
@@ -1845,6 +1942,14 @@ class TrackPlayer {
             .toLowerCase()
             .replace(/（[^）]*）|\([^)]*\)|【[^】]*】|\[[^\]]*\]/g, '')
             .replace(/[\s"'`~!@#$%^*_+=|\\:;,.，。！？?、/<>《》“”‘’{}【】()[\]-]/g, '');
+    }
+
+    private noticeMissingSource(musicItem: IMusicItemSlim, error?: unknown): void {
+        const missing = error instanceof Error && error.message === 'No media source';
+        if (!missing || !musicItem.title) return;
+        showToast(i18n.t('playback.source_not_found', { title: musicItem.title }) as string, {
+            type: 'warn',
+        });
     }
 
     private resetSourceRetryState(): void {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowRightLeft, Check } from 'lucide-react';
+import { ArrowRightLeft, Check, Loader2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@common/cn';
 import {
@@ -13,13 +13,16 @@ import {
     usePluginMeta,
     usePlugins,
 } from '@infra/pluginManager/renderer/hooks';
+import { PlayerState } from '@common/constant';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
+import { usePlayerState } from '@renderer/mainWindow/core/trackPlayer/hooks';
 
 /**
  * 换源按钮。点开后列出所有开启的播放源和最近播放的平均下载速度。
  */
 export default function SourceSwitchButton({ currentHash }: { currentHash: string }) {
     const { t } = useTranslation();
+    const switching = usePlayerState() === PlayerState.Buffering;
     const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
     const buttonRef = useRef<HTMLButtonElement>(null);
     const menuRef = useRef<HTMLDivElement>(null);
@@ -108,7 +111,7 @@ export default function SourceSwitchButton({ currentHash }: { currentHash: strin
         <div className="l-player-bar__source-switch">
             <button
                 ref={buttonRef}
-                className={cn('l-player-bar__ctrl-btn', menuPos && 'is-active')}
+                className={cn('l-player-bar__ctrl-btn', (menuPos || switching) && 'is-active')}
                 type="button"
                 title={t('playback.switch_source')}
                 aria-label={t('playback.switch_source')}
@@ -116,7 +119,11 @@ export default function SourceSwitchButton({ currentHash }: { currentHash: strin
                 aria-haspopup="menu"
                 onClick={openMenu}
             >
-                <ArrowRightLeft size={14} />
+                {switching ? (
+                    <Loader2 size={14} className="l-player-bar__spin" />
+                ) : (
+                    <ArrowRightLeft size={14} />
+                )}
             </button>
             {menuPos &&
                 createPortal(

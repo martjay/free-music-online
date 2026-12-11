@@ -9,7 +9,7 @@
 // FullscreenProgressBar 独立 memo 子组件，隔离 useProgress 高频更新。
 
 import { memo } from 'react';
-import { ArrowRightLeft, SkipBack, SkipForward, Play, Pause } from 'lucide-react';
+import { ArrowRightLeft, Loader2, SkipBack, SkipForward, Play, Pause } from 'lucide-react';
 import { PlayerState } from '@common/constant';
 import { isRadioBrowserMedia } from '@common/radioBrowser';
 import formatDuration from '@common/formatDuration';
@@ -71,6 +71,7 @@ const PlaybackControls = memo(function PlaybackControls() {
     const repeatMode = useRepeatMode();
 
     const isPlaying = playerState === PlayerState.Playing;
+    const isBuffering = playerState === PlayerState.Buffering;
     const hasMusic = currentMusic != null;
     const isLive = isRadioBrowserMedia(currentMusic);
 
@@ -97,7 +98,9 @@ const PlaybackControls = memo(function PlaybackControls() {
                     aria-label={isPlaying ? t('playback.pause') : t('playback.play')}
                     onClick={() => trackPlayer.togglePlayPause()}
                 >
-                    {isPlaying ? (
+                    {isBuffering ? (
+                        <Loader2 size={28} className="l-fullscreen-player__spin" />
+                    ) : isPlaying ? (
                         <Pause size={28} fill="currentColor" />
                     ) : (
                         // 播放三角形视觉居中补偿 2px
@@ -119,9 +122,14 @@ const PlaybackControls = memo(function PlaybackControls() {
                         type="button"
                         title={t('playback.switch_source')}
                         aria-label={t('playback.switch_source')}
+                        aria-busy={isBuffering}
                         onClick={() => trackPlayer.switchSource()}
                     >
-                        <ArrowRightLeft size={18} />
+                        {isBuffering ? (
+                            <Loader2 size={18} className="l-fullscreen-player__spin" />
+                        ) : (
+                            <ArrowRightLeft size={18} />
+                        )}
                     </button>
                 )}
                 {!isLive && (

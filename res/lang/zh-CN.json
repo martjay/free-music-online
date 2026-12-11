@@ -229,7 +229,8 @@
         "switch_source": "换源播放",
         "switch_source_unmeasured": "未记录",
         "switch_source_failed": "没有其他可用音源",
-        "source_switch_toast": "「{{original}}」播放卡顿，已换到「{{platform}}」继续播放"
+        "source_switch_toast": "「{{original}}」播放卡顿，已换到「{{platform}}」继续播放",
+        "source_not_found": "已开启的音源里没有找到「{{title}}」，已播放下一首"
     },
     "lyric": {
         "search": "搜索歌词",
@@ -464,6 +465,8 @@
             "subtitle": "启动、语言与基础行为",
             "check_update_label": "启动时检查更新",
             "check_update_desc": "应用启动后自动检测新版本",
+            "github_mirror_label": "使用镜像更新",
+            "github_mirror_desc": "通过国内镜像获取新版本和安装包",
             "close_behavior_label": "关闭按钮行为",
             "close_behavior_desc": "点击关闭时的操作方式",
             "exit_app": "退出应用",

@@ -4,6 +4,7 @@ import Modal from '@renderer/mainWindow/components/ui/Modal';
 import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { CheckboxGroup } from '@renderer/mainWindow/components/ui/CheckboxGroup';
 import { syncKV } from '@renderer/common/kvStore';
+import appConfig from '@infra/appConfig/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
 import {
     APP_RELEASES_URL,
@@ -90,8 +91,9 @@ export default function UpdateModal({ close, updateInfo }: UpdateModalProps) {
         setPercent(0);
         try {
             const direct = (download ?? []).filter((item) => /\.exe($|\?)/i.test(item));
+            const useMirror = appConfig.getConfigByKey('normal.useGithubMirror') !== false;
             const candidates = (direct.length > 0 ? direct : [appInstallerUrl(version)]).flatMap(
-                withDownloadMirrors,
+                (url) => withDownloadMirrors(url, useMirror),
             );
             const path = await tauriInvoke<string>('app_update_installer_path', { version });
             if (!path) throw new Error('missing path');
@@ -151,10 +153,21 @@ export default function UpdateModal({ close, updateInfo }: UpdateModalProps) {
                         onChange={handleSkipChange}
                     />
                     <div className="update-modal__actions">
-                        <Button variant="secondary" size="sm" onClick={handleOpenRelease} disabled={busy}>
+                        <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={handleOpenRelease}
+                            disabled={busy}
+                        >
                             {t('app.go_download')}
                         </Button>
-                        <Button variant="primary" size="sm" onClick={handleInstall} loading={busy} disabled={busy}>
+                        <Button
+                            variant="primary"
+                            size="sm"
+                            onClick={handleInstall}
+                            loading={busy}
+                            disabled={busy}
+                        >
                             {t('app.update_now')}
                         </Button>
                     </div>

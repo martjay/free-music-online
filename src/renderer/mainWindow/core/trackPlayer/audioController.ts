@@ -42,7 +42,7 @@ export interface IAudioController extends EventEmitter<IAudioControllerEvents> {
     /** 设置音源并可选自动播放 */
     setTrackSource(source: IResolvedMediaSource, musicItem: IMusic.IMusicItem): void;
     play(): void;
-    pause(): void;
+    pause(retainState?: boolean): void;
     seekTo(seconds: number): void;
     reset(): void;
     destroy(): void;
@@ -75,6 +75,8 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     private pendingHlsPlay = false;
     /** 暂停之后，迟到的 play() 不能再把声音拉起来。 */
     private holdPause = false;
+    /** 换源时的暂停只停声音，播放状态留给外面的缓冲显示。 */
+    private retainStateOnPause = false;
     private playGeneration = 0;
     /** pause() 拆掉输出前记下的进度，下次 play() 再放回去。 */
     private parkedTime: number | null = null;
@@ -238,6 +240,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
 
     play(): void {
         this.holdPause = false;
+        this.retainStateOnPause = false;
         const generation = ++this.playGeneration;
         const parked = this.parkedTime;
         this.parkedTime = null;
@@ -270,7 +273,8 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
             .catch(() => {});
     }
 
-    pause(): void {
+    pause(retainState = false): void {
+        this.retainStateOnPause = retainState;
         this.holdPause = true;
         this.playGeneration += 1;
         this.pendingHlsPlay = false;
@@ -288,7 +292,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
                 /* 个别环境不允许重复 load */
             }
         }
-        if (this.hasSource || this.hls) {
+        if (!retainState && (this.hasSource || this.hls)) {
             this.setPlayerState(PlayerState.Paused);
         }
     }
@@ -392,6 +396,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         };
 
         this.audio.onpause = () => {
+            if (this.retainStateOnPause) return;
             this.setPlayerState(PlayerState.Paused);
             setMediaSessionPlaybackState('paused');
         };
