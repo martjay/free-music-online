@@ -396,7 +396,7 @@
             "check_update_label": "啟動時檢查更新",
             "check_update_desc": "應用啟動後自動檢測新版本",
             "github_mirror_label": "使用鏡像更新",
-            "github_mirror_desc": "透過鏡像取得新版本和安裝包",
+            "github_mirror_desc": "開著系統代理時先連 GitHub，連不上再用鏡像。沒開代理時直接走鏡像",
             "close_behavior_label": "關閉按鈕行為",
             "close_behavior_desc": "點擊關閉時的操作方式",
             "exit_app": "退出應用",

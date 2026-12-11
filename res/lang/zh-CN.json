@@ -466,7 +466,7 @@
             "check_update_label": "启动时检查更新",
             "check_update_desc": "应用启动后自动检测新版本",
             "github_mirror_label": "使用镜像更新",
-            "github_mirror_desc": "通过国内镜像获取新版本和安装包",
+            "github_mirror_desc": "开着系统代理时先连 GitHub，连不上再用镜像。没开代理时直接走镜像",
             "close_behavior_label": "关闭按钮行为",
             "close_behavior_desc": "点击关闭时的操作方式",
             "exit_app": "退出应用",

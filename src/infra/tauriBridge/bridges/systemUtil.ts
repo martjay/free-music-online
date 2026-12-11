@@ -2,13 +2,62 @@
  * Tauri 桥接：systemUtil
  */
 import { compare } from 'compare-versions';
-import { CONTEXT_BRIDGE_KEY, updateSources } from '@infra/systemUtil/common/constant';
+import { CONTEXT_BRIDGE_KEY, versionEndpoints } from '@infra/systemUtil/common/constant';
 import type { IUpdateInfo } from '@appTypes/infra/systemUtil';
 import { tauriInvoke } from '../ipc';
 
+const UPDATE_CHECK_TIMEOUT_MS = 8000;
+
+interface RemoteVersionJson {
+    version: string;
+    changeLog?: string[];
+    download?: string[];
+}
+
+/** 读一个版本源。proxy 为 system 时走当前系统代理，direct 时不走 HTTP 代理。 */
+async function fetchRemoteVersion(
+    url: string,
+    proxy: 'system' | 'direct',
+): Promise<RemoteVersionJson | null> {
+    try {
+        const res = await tauriInvoke<{ statusCode: number; body: string }>('http_request', {
+            url,
+            options: {
+                method: 'GET',
+                headers: { 'Cache-Control': 'no-cache' },
+                timeoutMs: UPDATE_CHECK_TIMEOUT_MS,
+                proxy,
+            },
+        });
+        if (!res || res.statusCode !== 200 || typeof res.body !== 'string') return null;
+        const remote = JSON.parse(res.body) as {
+            version?: unknown;
+            changeLog?: unknown;
+            download?: unknown;
+        };
+        if (!remote?.version) return null;
+        return {
+            version: String(remote.version),
+            changeLog: Array.isArray(remote.changeLog) ? (remote.changeLog as string[]) : undefined,
+            download: Array.isArray(remote.download) ? (remote.download as string[]) : undefined,
+        };
+    } catch {
+        return null;
+    }
+}
+
+async function hasSystemProxy(): Promise<boolean> {
+    try {
+        return (await tauriInvoke<boolean>('system_proxy_enabled')) === true;
+    } catch {
+        return false;
+    }
+}
+
 /**
- * 检查应用更新（JS 实现，逐源尝试）。
- * 任一更新源返回更高版本即中止并给出 update 信息。
+ * 检查应用更新。
+ * 系统代理开着时先问 GitHub 官方地址。代理不通才换镜像。
+ * 单个源超过 8 秒，或返回比当前更旧的缓存，就换下一个源。
  */
 async function checkUpdateImpl(): Promise<IUpdateInfo> {
     const currentVersion = ((globalThis as any).globalContext?.appVersion as string) || '0.0.0';
@@ -17,42 +66,28 @@ async function checkUpdateImpl(): Promise<IUpdateInfo> {
     // 不能在桥接模块顶层引入 appConfig。桥接要先挂到 window，配置模块才会读到它。
     const { default: appConfig } = await import('@infra/appConfig/renderer');
     const useMirror = appConfig.getConfigByKey('normal.useGithubMirror') !== false;
-    for (const source of updateSources(useMirror)) {
+    const hasProxy = await hasSystemProxy();
+
+    let sawCurrent = false;
+    for (const source of versionEndpoints(useMirror, hasProxy)) {
+        const remote = await fetchRemoteVersion(source.url, source.proxy);
+        if (!remote) continue;
         try {
-            const res = await tauriInvoke<{ statusCode: number; body: string }>('http_request', {
-                url: source,
-                options: {
-                    method: 'GET',
-                    headers: { 'Cache-Control': 'no-cache' },
-                },
-            });
-            if (!res || res.statusCode !== 200 || typeof res.body !== 'string') continue;
-
-            let remote: { version?: string; changeLog?: unknown; download?: unknown };
-            try {
-                remote = JSON.parse(res.body);
-            } catch {
-                continue;
-            }
-            if (!remote?.version) continue;
-
-            if (compare(String(remote.version), currentVersion, '>')) {
+            if (compare(remote.version, currentVersion, '<')) continue;
+            if (compare(remote.version, currentVersion, '>')) {
                 info.update = {
-                    version: String(remote.version),
-                    changeLog: Array.isArray(remote.changeLog)
-                        ? (remote.changeLog as string[])
-                        : undefined,
-                    download: Array.isArray(remote.download)
-                        ? (remote.download as string[])
-                        : undefined,
+                    version: remote.version,
+                    changeLog: remote.changeLog,
+                    download: remote.download,
                 };
+                return info;
             }
-            // 首个可用源成功即返回（无论是否有更新）
-            return info;
         } catch {
-            /* 当前源不可用，尝试下一个 */
+            continue;
         }
+        sawCurrent = true;
     }
+    if (sawCurrent) return info;
 
     return info;
 }

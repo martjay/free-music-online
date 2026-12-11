@@ -9,7 +9,7 @@ import systemUtil from '@infra/systemUtil/renderer';
 import {
     APP_RELEASES_URL,
     appInstallerUrl,
-    withDownloadMirrors,
+    installerEndpoints,
 } from '@infra/systemUtil/common/constant';
 import type { IUpdateInfo } from '@appTypes/infra/systemUtil';
 import { clearPendingUpdate } from '@renderer/mainWindow/common/updateNotice';
@@ -92,21 +92,23 @@ export default function UpdateModal({ close, updateInfo }: UpdateModalProps) {
         try {
             const direct = (download ?? []).filter((item) => /\.exe($|\?)/i.test(item));
             const useMirror = appConfig.getConfigByKey('normal.useGithubMirror') !== false;
-            const candidates = (direct.length > 0 ? direct : [appInstallerUrl(version)]).flatMap(
-                (url) => withDownloadMirrors(url, useMirror),
-            );
+            const hasProxy =
+                (await tauriInvoke<boolean>('system_proxy_enabled').catch(() => false)) === true;
+            const base = direct[0] || appInstallerUrl(version);
+            const candidates = installerEndpoints(base, useMirror, hasProxy);
             const path = await tauriInvoke<string>('app_update_installer_path', { version });
             if (!path) throw new Error('missing path');
 
             let saved = false;
-            for (const url of candidates) {
+            for (const candidate of candidates) {
                 try {
                     await tauriInvoke('download_file', {
                         taskId: UPDATE_TASK_ID,
-                        url,
+                        url: candidate.url,
                         path,
                         resume: false,
-                        proxy: 'system',
+                        proxy: candidate.proxy,
+                        connections: candidate.connections,
                     });
                     const valid = await tauriInvoke<boolean>('app_update_installer_valid', {
                         installerPath: path,

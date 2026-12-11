@@ -112,6 +112,7 @@ pub fn run() {
             fs_rename,
             // HTTP Request / Forwarder
             http_request,
+            system_proxy_enabled,
             probe_media_url,
             forwarder_get_port,
             forwarder_get_local_token,

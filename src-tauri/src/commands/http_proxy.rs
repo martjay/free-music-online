@@ -14,6 +14,9 @@ pub struct HttpOptions {
     /// 不传时保持原来的环境变量代理行为。
     #[serde(default)]
     pub proxy: Option<String>,
+    /// 整次请求的超时，毫秒。不传则一直等到连接自己失败。
+    #[serde(default, rename = "timeoutMs")]
+    pub timeout_ms: Option<u64>,
 }
 
 pub(crate) enum OutboundProxy {
@@ -83,7 +86,7 @@ fn normalize_proxy_url(raw: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
-fn detect_system_proxy() -> Option<String> {
+pub(crate) fn detect_system_proxy() -> Option<String> {
     #[cfg(windows)]
     {
         windows_system_proxy()
@@ -158,17 +161,24 @@ pub struct HttpResponsePayload {
 }
 
 #[tauri::command]
+pub fn system_proxy_enabled() -> bool {
+    detect_system_proxy().is_some()
+}
+
+#[tauri::command]
 pub async fn http_request(
     url: String,
     options: Option<HttpOptions>,
 ) -> Result<HttpResponsePayload, String> {
     let proxy = parse_outbound_proxy(options.as_ref().and_then(|item| item.proxy.as_deref()))?;
-    let client = apply_async_proxy(
+    let mut builder = apply_async_proxy(
         reqwest::Client::builder().danger_accept_invalid_certs(true),
         proxy,
-    )
-    .build()
-    .map_err(|e| e.to_string())?;
+    );
+    if let Some(timeout_ms) = options.as_ref().and_then(|item| item.timeout_ms) {
+        builder = builder.timeout(std::time::Duration::from_millis(timeout_ms));
+    }
+    let client = builder.build().map_err(|e| e.to_string())?;
 
     let method_str = options
         .as_ref()

@@ -1,7 +1,8 @@
 {
-    "version": "1.0.84",
+    "version": "1.0.85",
     "changeLog": [
-        "更新镜像改为 gh-proxy.org、gh-proxy.com、cdn.gh-proxy.org，按当前网络速度依次尝试"
+        "开着系统代理时先从 GitHub 检查和下载更新，连不上再用镜像",
+        "官方安装包分成多段同时下载"
     ],
     "download": [
         "https://github.com/martjay/free-music-online/releases/latest"

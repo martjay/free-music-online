@@ -6,13 +6,13 @@
 // - 服务器不支持 Range（200 而非 206）时从头下载（truncate）
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::Emitter;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 /// 活跃下载的取消标志表
 #[derive(Default)]
@@ -45,6 +45,7 @@ pub async fn download_file(
     headers: Option<HashMap<String, String>>,
     resume: Option<bool>,
     proxy: Option<String>,
+    connections: Option<u32>,
 ) -> Result<DownloadFileResult, String> {
     let cancel = Arc::new(AtomicBool::new(false));
     {
@@ -60,6 +61,7 @@ pub async fn download_file(
         headers,
         resume.unwrap_or(false),
         proxy,
+        connections.unwrap_or(1).clamp(1, 8),
         cancel.clone(),
     )
     .await;
@@ -91,8 +93,27 @@ async fn download_inner(
     headers: Option<HashMap<String, String>>,
     resume: bool,
     proxy: Option<String>,
+    connections: u32,
     cancel: Arc<AtomicBool>,
 ) -> Result<DownloadFileResult, String> {
+    if connections > 1 {
+        match download_parallel(
+            app,
+            task_id,
+            url,
+            path,
+            proxy.clone(),
+            connections,
+            cancel.clone(),
+        )
+        .await
+        {
+            Ok(result) => return Ok(result),
+            Err(ParallelFail::Cancelled) => return Err("cancelled".to_string()),
+            Err(ParallelFail::RetrySingle) => {}
+        }
+    }
+
     let outbound = crate::commands::http_proxy::parse_outbound_proxy(proxy.as_deref())?;
     let client = crate::commands::http_proxy::apply_async_proxy(
         reqwest::Client::builder()
@@ -241,4 +262,243 @@ async fn download_inner(
         downloaded_bytes: downloaded,
         total_bytes: total,
     })
+}
+
+enum ParallelFail {
+    Cancelled,
+    RetrySingle,
+}
+
+/// GitHub 官方安装包支持并发 Range。镜像同时分段会返回空内容，调用方不要对镜像把 connections 设成大于 1。
+async fn download_parallel(
+    app: &tauri::AppHandle,
+    task_id: &str,
+    url: &str,
+    path: &str,
+    proxy: Option<String>,
+    connections: u32,
+    cancel: Arc<AtomicBool>,
+) -> Result<DownloadFileResult, ParallelFail> {
+    let outbound = crate::commands::http_proxy::parse_outbound_proxy(proxy.as_deref())
+        .map_err(|_| ParallelFail::RetrySingle)?;
+    let client = crate::commands::http_proxy::apply_async_proxy(
+        reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .connect_timeout(Duration::from_secs(8)),
+        outbound,
+    )
+    .build()
+    .map_err(|_| ParallelFail::RetrySingle)?;
+
+    let probe = client
+        .get(url)
+        .header(reqwest::header::RANGE, "bytes=0-0")
+        .send()
+        .await
+        .map_err(|_| ParallelFail::RetrySingle)?;
+    if probe.status().as_u16() != 206 {
+        return Err(ParallelFail::RetrySingle);
+    }
+    let total = probe
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(total_from_content_range)
+        .ok_or(ParallelFail::RetrySingle)?;
+    let content_type = probe
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.to_string());
+    drop(probe);
+
+    // 太小的文件拆开会更慢。
+    if total < 2 * 1024 * 1024 {
+        return Err(ParallelFail::RetrySingle);
+    }
+
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|_| ParallelFail::RetrySingle)?;
+    }
+    let file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .await
+        .map_err(|_| ParallelFail::RetrySingle)?;
+    file.set_len(total)
+        .await
+        .map_err(|_| ParallelFail::RetrySingle)?;
+    drop(file);
+
+    let connections = connections.clamp(2, 8);
+    let part = total.div_ceil(u64::from(connections));
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut start = 0u64;
+    while start < total {
+        let end = start.saturating_add(part).saturating_sub(1).min(total - 1);
+        let client = client.clone();
+        let cancel = cancel.clone();
+        let stop = stop.clone();
+        let downloaded = downloaded.clone();
+        let url = url.to_string();
+        let path = path.to_string();
+        tasks.spawn(async move {
+            download_range(client, cancel, stop, downloaded, url, path, start, end).await
+        });
+        start = end.saturating_add(1);
+    }
+
+    let progress_downloaded = downloaded.clone();
+    let progress_app = app.clone();
+    let progress_task = task_id.to_string();
+    let progress_stop = stop.clone();
+    let emitter = tokio::spawn(async move {
+        let mut last_bytes = 0u64;
+        let mut last_at = Instant::now();
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let now_bytes = progress_downloaded.load(Ordering::Relaxed);
+            let elapsed = last_at.elapsed().as_secs_f64().max(0.001);
+            let speed = now_bytes.saturating_sub(last_bytes) as f64 / elapsed;
+            last_bytes = now_bytes;
+            last_at = Instant::now();
+            let _ = progress_app.emit(
+                "tauri-download-progress",
+                ProgressPayload {
+                    task_id: progress_task.clone(),
+                    downloaded_bytes: now_bytes,
+                    total_bytes: Some(total),
+                    speed,
+                },
+            );
+            if progress_stop.load(Ordering::Relaxed) || now_bytes >= total {
+                break;
+            }
+        }
+    });
+
+    let mut failed = None;
+    while let Some(joined) = tasks.join_next().await {
+        match joined {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                stop.store(true, Ordering::Relaxed);
+                if !matches!(failed, Some(ParallelFail::Cancelled)) {
+                    failed = Some(error);
+                }
+            }
+            Err(_) => {
+                stop.store(true, Ordering::Relaxed);
+                if !matches!(failed, Some(ParallelFail::Cancelled)) {
+                    failed = Some(ParallelFail::RetrySingle);
+                }
+            }
+        }
+    }
+    emitter.abort();
+    if let Some(error) = failed {
+        return Err(error);
+    }
+    let downloaded_bytes = downloaded.load(Ordering::Relaxed);
+    if downloaded_bytes < total {
+        return Err(ParallelFail::RetrySingle);
+    }
+    Ok(DownloadFileResult {
+        content_type,
+        downloaded_bytes,
+        total_bytes: Some(total),
+    })
+}
+
+async fn download_range(
+    client: reqwest::Client,
+    cancel: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    downloaded: Arc<AtomicU64>,
+    url: String,
+    path: String,
+    start: u64,
+    end: u64,
+) -> Result<(), ParallelFail> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ParallelFail::Cancelled);
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Err(ParallelFail::RetrySingle);
+    }
+    let mut response = client
+        .get(url)
+        .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+        .send()
+        .await
+        .map_err(|_| ParallelFail::RetrySingle)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ParallelFail::Cancelled);
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Err(ParallelFail::RetrySingle);
+    }
+    if response.status().as_u16() != 206 {
+        return Err(ParallelFail::RetrySingle);
+    }
+
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .await
+        .map_err(|_| ParallelFail::RetrySingle)?;
+    file.seek(std::io::SeekFrom::Start(start))
+        .await
+        .map_err(|_| ParallelFail::RetrySingle)?;
+
+    let expected = end - start + 1;
+    let mut received = 0u64;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ParallelFail::Cancelled);
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Err(ParallelFail::RetrySingle);
+        }
+        let chunk_result = tokio::select! {
+            result = response.chunk() => result,
+            _ = tokio::time::sleep(Duration::from_millis(500)) => continue,
+        };
+        match chunk_result {
+            Ok(Some(chunk)) => {
+                file.write_all(&chunk)
+                    .await
+                    .map_err(|_| ParallelFail::RetrySingle)?;
+                received += chunk.len() as u64;
+                downloaded.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            }
+            Ok(None) => break,
+            Err(_) => {
+                return Err(if cancel.load(Ordering::Relaxed) {
+                    ParallelFail::Cancelled
+                } else {
+                    ParallelFail::RetrySingle
+                });
+            }
+        }
+    }
+    if received < expected {
+        return Err(ParallelFail::RetrySingle);
+    }
+    file.flush().await.map_err(|_| ParallelFail::RetrySingle)?;
+    Ok(())
+}
+
+fn total_from_content_range(value: &str) -> Option<u64> {
+    let total = value.rsplit('/').next()?.trim();
+    if total == "*" {
+        return None;
+    }
+    total.parse().ok()
 }

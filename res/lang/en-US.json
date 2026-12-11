@@ -399,7 +399,7 @@
             "check_update_label": "Check for updates on startup",
             "check_update_desc": "Automatically detect new versions when app launches",
             "github_mirror_label": "Update through a mirror",
-            "github_mirror_desc": "Fetch new versions and the installer from a faster mirror",
+            "github_mirror_desc": "With a system proxy, try GitHub first and use a mirror if it cannot connect. Without a proxy, use a mirror directly",
             "close_behavior_label": "Close button behavior",
             "close_behavior_desc": "Action when clicking close button",
             "exit_app": "Exit application",
