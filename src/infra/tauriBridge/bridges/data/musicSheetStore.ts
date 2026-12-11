@@ -105,6 +105,27 @@ interface IMusicSheetData {
     starred: IStoredStarred[];
 }
 
+function durationSeconds(value: unknown): number | null {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return n > 10000 ? Math.round(n / 1000) : Math.round(n);
+}
+
+/** 酷我榜单把在榜天数写在 duration，曲长写在 song_duration。 */
+function preferredSongDuration(
+    storedDuration: number | null,
+    stored: { raw?: unknown } | null,
+): number | null {
+    const nested =
+        stored?.raw && typeof stored.raw === 'object'
+            ? (stored.raw as { song_duration?: unknown })
+            : (stored as { song_duration?: unknown } | null);
+    const song = durationSeconds(nested?.song_duration);
+    if (!song) return null;
+    if (storedDuration == null || song > storedDuration + 30) return song;
+    return null;
+}
+
 function relKeyOf(sheetId: string, platform: string, musicId: string): string {
     return `${sheetId}\u0000${platform}\u0000${musicId}`;
 }
@@ -360,7 +381,7 @@ class MusicSheetStore {
             title: item.title,
             artist: item.artist,
             album: item.album,
-            duration: item.duration,
+            duration: preferredSongDuration(item.duration, stored) ?? item.duration,
             artwork: this.artworkOf(item),
             artistId: resolveArtistId(stored ? { ...stored, platform: item.platform } : undefined),
             albumId: resolveAlbumId(stored ?? undefined),

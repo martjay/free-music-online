@@ -949,7 +949,10 @@ function mapKuwoSongInfo(item: any, platform: string): IMusic.IMusicItem {
         album: cleanSearchText(item.ALBUM ?? item.album),
         albumId: firstId(item.ALBUMID, item.albumid, item.albumId),
         artwork: buildKuwoArtwork(item.web_albumpic_short ?? item.albumpic),
-        duration: normalizeDurationSeconds(item.DURATION ?? item.duration),
+        duration:
+            normalizeDurationSeconds(item.song_duration) ??
+            normalizeDurationSeconds(item.DURATION) ??
+            normalizeDurationSeconds(item.duration),
         raw: item,
         rid,
         songmid: rid,
@@ -3830,7 +3833,7 @@ function mapKuwoChartSong(item: any, platform: string): IMusic.IMusicItem {
             SONGNAME: item.SONGNAME ?? item.name ?? item.FSONGMNAME,
             ARTIST: item.ARTIST ?? item.artist ?? item.FARTIST,
             ALBUM: item.ALBUM ?? item.album ?? item.FALBUM,
-            DURATION: item.DURATION ?? item.duration ?? item.song_duration,
+            DURATION: item.song_duration ?? item.DURATION ?? item.duration,
             DC_TARGETID: item.DC_TARGETID ?? item.id,
             MUSICRID: item.MUSICRID ?? (item.id ? `MUSIC_${item.id}` : undefined),
         },

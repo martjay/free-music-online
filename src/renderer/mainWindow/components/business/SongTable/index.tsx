@@ -30,7 +30,7 @@ import { ListFooter } from '../../ui/ListFooter';
 import { StatusPlaceholder } from '../../ui/StatusPlaceholder';
 import './index.scss';
 import { isDisliked, parseDislikeRules } from '@common/dislikeRules';
-import { isSameSong } from '@common/mediaKey';
+import { compositeKey, isSameMedia, isSameSong } from '@common/mediaKey';
 import formatDuration from '@common/formatDuration';
 import appConfig from '@infra/appConfig/renderer';
 import trackPlayer from '../../../core/trackPlayer';
@@ -44,6 +44,31 @@ import {
     type LongPressController,
 } from '@renderer/common/hooks/useLongPressContextMenu';
 import { AlbumLink, ArtistLinks } from './MediaLinks';
+
+// 同一 id 可能来自不同平台，歌单里也可能有重复行。选中和拖拽都按行区分。
+const ROW_KEY_DUP = '\x1e';
+
+function activeRowKey(
+    items: Array<{ platform: string; id: string | number; title?: string; artist?: string }>,
+    playing: { platform: string; id: string | number; title?: string; artist?: string } | null,
+): string | null {
+    if (!playing) return null;
+    const keys = rowKeysOf(items);
+    const exact = items.findIndex((row) => isSameMedia(row, playing));
+    if (exact >= 0) return keys[exact] ?? null;
+    const similar = items.findIndex((row) => isSameSong(row, playing));
+    return similar >= 0 ? (keys[similar] ?? null) : null;
+}
+
+function rowKeysOf(items: Array<{ platform: string; id: string | number }>): string[] {
+    const counts = new Map<string, number>();
+    return items.map((item) => {
+        const base = compositeKey(item.platform, String(item.id));
+        const seen = counts.get(base) ?? 0;
+        counts.set(base, seen + 1);
+        return seen === 0 ? base : `${base}${ROW_KEY_DUP}${seen}`;
+    });
+}
 
 // ────────────────────────────────────────────────────────────────────────────
 // Types
@@ -446,11 +471,12 @@ export function SongTable({
     dataRef.current = visibleData;
     const sourceDataRef = useRef(data);
     sourceDataRef.current = data;
+    const rowKeysRef = useRef<string[]>([]);
+    rowKeysRef.current = rowKeysOf(visibleData);
+    const activeRowKeyRef = useRef<string | null>(null);
+    activeRowKeyRef.current = activeRowKey(visibleData, currentMusic);
     const selectedIdsRef = useRef(selectedIds);
     selectedIdsRef.current = selectedIds;
-    const currentMusicRef = useRef(currentMusic);
-    currentMusicRef.current = currentMusic;
-
     const handleRowClickRef = useRef<typeof handleRowClick>(null!);
     const externalOnRowDoubleClickRef = useRef(externalOnRowDoubleClick);
     externalOnRowDoubleClickRef.current = externalOnRowDoubleClick;
@@ -636,10 +662,11 @@ export function SongTable({
     onLoadMoreRetryRef.current = onLoadMoreRetry;
 
     // ── 辅助：根据 selectedIds 从 data 中解析出选中项列表 ──
-    const resolveSelectedItems = useCallback(
-        (ids: Set<string>): IMusic.IMusicItemBase[] => dataRef.current.filter((d) => ids.has(d.id)),
-        [],
-    );
+    const resolveSelectedItems = useCallback((ids: Set<string>): IMusic.IMusicItemBase[] => {
+        const items = dataRef.current;
+        const keys = rowKeysOf(items);
+        return items.filter((_, index) => ids.has(keys[index]));
+    }, []);
     const resolveSelectedItemsRef = useRef(resolveSelectedItems);
     resolveSelectedItemsRef.current = resolveSelectedItems;
 
@@ -648,7 +675,7 @@ export function SongTable({
         (item: IMusic.IMusicItemBase, index: number, e: ReactMouseEvent) => {
             let nextIds: Set<string>;
             if (enableSelection) {
-                const id = item.id;
+                const id = rowKeysOf(dataRef.current)[index];
                 if (e.ctrlKey || e.metaKey) {
                     // Ctrl+Click: toggle 单个
                     nextIds = new Set(selectedIdsRef.current);
@@ -667,9 +694,9 @@ export function SongTable({
                         e.ctrlKey || e.metaKey
                             ? new Set(selectedIdsRef.current)
                             : new Set<string>();
-                    const currentData = dataRef.current;
+                    const keys = rowKeysOf(dataRef.current);
                     for (let i = start; i <= end; i++) {
-                        nextIds.add(currentData[i].id);
+                        nextIds.add(keys[i]);
                     }
                 } else {
                     // 普通点击: 单选
@@ -677,7 +704,7 @@ export function SongTable({
                     lastClickIndexRef.current = index;
                 }
             } else {
-                nextIds = new Set([item.id]);
+                nextIds = new Set([rowKeysOf(dataRef.current)[index]]);
                 lastClickIndexRef.current = index;
             }
             selectedIdsRef.current = nextIds;
@@ -698,13 +725,15 @@ export function SongTable({
                 e.preventDefault();
             }
 
+            const rowKey = rowKeysOf(dataRef.current)[index];
             let effectiveIds: Set<string>;
-            if (selectedIdsRef.current.has(item.id)) {
+            if (selectedIdsRef.current.has(rowKey)) {
                 // 右键项已在选区内 → 保留多选
                 effectiveIds = selectedIdsRef.current;
             } else {
-                // 右键项不在选区内 → 替换选区为该项
-                effectiveIds = new Set([item.id]);
+                // 右键项不在选区内 → 只选中这一行，避免相同 id 的其他行被一起带上
+                effectiveIds = new Set([rowKey]);
+                selectedIdsRef.current = effectiveIds;
                 setSelectedIds(effectiveIds);
                 lastClickIndexRef.current = index;
             }
@@ -724,14 +753,14 @@ export function SongTable({
         return tinykeys(containerEl, {
             '$mod+a': (e) => {
                 e.preventDefault();
-                setSelectedIds(new Set(dataRef.current.map((d) => d.id)));
+                setSelectedIds(new Set(rowKeysOf(dataRef.current)));
             },
         });
     }, [enableSelection, setSelectedIds, containerEl]);
 
     // ── DnD ──
     const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
-    const sortableIds = useMemo(() => visibleData.map((d) => d.id), [visibleData]);
+    const sortableIds = useMemo(() => rowKeysOf(visibleData), [visibleData]);
 
     const handleDragStart = useCallback(
         (event: DragStartEvent) => {
@@ -754,7 +783,8 @@ export function SongTable({
         if (!over || active.id === over.id) return;
 
         const currentData = dataRef.current;
-        const overIndex = currentData.findIndex((d) => d.id === over.id);
+        const keys = rowKeysOf(currentData);
+        const overIndex = keys.findIndex((key) => key === String(over.id));
         if (overIndex === -1) return;
 
         // 收集被拖拽的项索引（选中集合或仅拖拽项）
@@ -762,8 +792,8 @@ export function SongTable({
             ? selectedIdsRef.current
             : new Set([String(active.id)]);
 
-        const fromIndices = currentData
-            .map((d, i) => (draggedIds.has(d.id) ? i : -1))
+        const fromIndices = keys
+            .map((key, i) => (draggedIds.has(key) ? i : -1))
             .filter((i) => i !== -1)
             .sort((a, b) => a - b);
 
@@ -792,8 +822,9 @@ export function SongTable({
     // 当前拖拽项信息（DragOverlay 使用）
     const activeDragItem = useMemo(() => {
         if (!activeDragId) return null;
-        return data.find((d) => d.id === activeDragId) ?? null;
-    }, [activeDragId, data]);
+        const index = rowKeysOf(visibleData).indexOf(activeDragId);
+        return index >= 0 ? visibleData[index] : null;
+    }, [activeDragId, visibleData]);
 
     // ── 加载更多 ──
     const handleEndReached = useCallback(() => {
@@ -927,9 +958,10 @@ export function SongTable({
             const item = dataRef.current[index];
             if (!item) return <tr {...trProps} />;
 
-            const playing = currentMusicRef.current;
-            const isActive = showActiveIndicator ? isSameSong(item, playing) : false;
-            const isSelected = selectedIdsRef.current.has(item.id);
+            const rowKey = rowKeysRef.current[index];
+            const isActive =
+                showActiveIndicator && rowKey != null && rowKey === activeRowKeyRef.current;
+            const isSelected = rowKey != null && selectedIdsRef.current.has(rowKey);
 
             const onClick = (e: ReactMouseEvent) => handleRowClickRef.current(item, index, e);
             const onDblClick = (e: ReactMouseEvent) => {
@@ -957,12 +989,13 @@ export function SongTable({
                     e,
                     (synthEvent) => {
                         const list = dataRef.current;
-                        let resolvedIndex = list.findIndex(
-                            (d) => d.id === item.id && d.platform === item.platform,
-                        );
-                        if (resolvedIndex < 0) {
-                            resolvedIndex = list.findIndex((d) => d.id === item.id);
-                        }
+                        const pressed = list[index];
+                        let resolvedIndex =
+                            pressed && pressed.id === item.id && pressed.platform === item.platform
+                                ? index
+                                : list.findIndex(
+                                      (d) => d.id === item.id && d.platform === item.platform,
+                                  );
                         if (resolvedIndex < 0) resolvedIndex = index;
                         const resolvedItem = list[resolvedIndex] ?? item;
                         handleRowContextMenuRef.current(resolvedItem, resolvedIndex, synthEvent);
@@ -985,14 +1018,14 @@ export function SongTable({
                 const dragId = activeDragIdRef.current;
                 const isDragGhost =
                     dragId != null &&
-                    dragId !== item.id &&
+                    dragId !== rowKey &&
                     selectedIdsRef.current.has(dragId) &&
                     isSelected;
 
                 return (
                     <DraggableTableRow
                         {...trProps}
-                        id={item.id}
+                        id={rowKey}
                         isActive={isActive}
                         isSelected={isSelected}
                         isDragEnabled

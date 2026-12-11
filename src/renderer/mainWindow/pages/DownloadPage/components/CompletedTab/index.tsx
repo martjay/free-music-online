@@ -7,7 +7,7 @@ import {
     type MouseEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Download } from 'lucide-react';
+import { Download, FolderSearch } from 'lucide-react';
 import { RequestStatus } from '@common/constant';
 import formatFileSize from '@common/formatFileSize';
 import { compositeKey } from '@common/mediaKey';
@@ -23,6 +23,8 @@ import {
     type SongTableExtraColumn,
 } from '../../../../components/business/SongTable';
 import { SongToolbar } from '../../../../components/ui/SongToolbar';
+import { Button } from '../../../../components/ui/Button';
+import { showToast } from '../../../../components/ui/Toast';
 import { ListFooter } from '../../../../components/ui/ListFooter';
 import { StatusPlaceholder } from '../../../../components/ui/StatusPlaceholder';
 import { showContextMenu } from '../../../../components/ui/ContextMenu/contextMenuManager';
@@ -48,6 +50,7 @@ export function CompletedTab() {
     const isLoading = useIsLoadingSheet();
 
     const [searchValue, setSearchValue] = useState('');
+    const [checkingFiles, setCheckingFiles] = useState(false);
     const deferredSearchValue = useDeferredValue(searchValue);
 
     const [loadError, setLoadError] = useState(false);
@@ -94,9 +97,11 @@ export function CompletedTab() {
         () =>
             filteredList.map((item) => {
                 const key = compositeKey(item.platform, String(item.id));
+                const path = downloadManager.getDownloadedByKey(key)?.path ?? '';
                 return {
                     key,
-                    path: downloadManager.getDownloadedByKey(key)?.path ?? '',
+                    path,
+                    sizeKey: path ? `${key}\0${path}` : key,
                 };
             }),
         [filteredList, downloadRevision],
@@ -114,7 +119,7 @@ export function CompletedTab() {
                 const next: Record<string, number> = {};
                 targets.forEach((item, index) => {
                     const size = sizes[index];
-                    if (typeof size === 'number' && size > 0) next[item.key] = size;
+                    if (typeof size === 'number' && size > 0) next[item.sizeKey] = size;
                 });
                 setFileSizes(next);
             })
@@ -133,7 +138,9 @@ export function CompletedTab() {
                 align: 'right',
                 cellClassName: 'song-table__cell--duration',
                 render: (item) => {
-                    const size = fileSizes[compositeKey(item.platform, String(item.id))];
+                    const key = compositeKey(item.platform, String(item.id));
+                    const path = downloadManager.getDownloadedByKey(key)?.path ?? '';
+                    const size = path ? fileSizes[`${key}\0${path}`] : undefined;
                     return size ? formatFileSize(size, 1) : '–';
                 },
             },
@@ -147,6 +154,55 @@ export function CompletedTab() {
             fromSheetId: DOWNLOADED_SHEET_ID,
         });
     }, [filteredList]);
+
+    const handleCheckFiles = useCallback(async () => {
+        if (checkingFiles || musicList.length === 0) return;
+        setCheckingFiles(true);
+        try {
+            const records = musicList.map((item) => {
+                const key = compositeKey(item.platform, String(item.id));
+                return {
+                    key,
+                    platform: item.platform,
+                    id: String(item.id),
+                    path: downloadManager.getDownloadedByKey(key)?.path ?? '',
+                };
+            });
+            const withPath = records.filter((item) => item.path);
+            const sizes = withPath.length
+                ? await tauriInvoke<Array<number | null>>('fs_file_sizes', {
+                      paths: withPath.map((item) => item.path),
+                  })
+                : [];
+            if (!Array.isArray(sizes) || sizes.length !== withPath.length) {
+                throw new Error('file sizes');
+            }
+            const sizeByKey = new Map<string, number | null>();
+            withPath.forEach((item, index) => {
+                sizeByKey.set(item.key, sizes?.[index] ?? null);
+            });
+            const missingKeys = new Set<string>();
+            for (const item of records) {
+                const size = item.path ? sizeByKey.get(item.key) : null;
+                if (typeof size !== 'number') missingKeys.add(item.key);
+            }
+            const removed = new Set<string>();
+            for (const item of records) {
+                if (!missingKeys.has(item.key) || removed.has(item.key)) continue;
+                removed.add(item.key);
+                await downloadManager.removeDownload(item.platform, item.id, false);
+            }
+            showToast(
+                removed.size > 0
+                    ? t('download.check_files_removed', { count: removed.size })
+                    : t('download.check_files_ok'),
+            );
+        } catch {
+            showToast(t('download.check_files_failed'));
+        } finally {
+            setCheckingFiles(false);
+        }
+    }, [checkingFiles, musicList, t]);
 
     const isSearching = deferredSearchValue.trim().length > 0;
 
@@ -208,7 +264,20 @@ export function CompletedTab() {
                     disabled={isEmpty}
                     onSearchChange={setSearchValue}
                     onPlayAll={handlePlayAll}
-                />
+                >
+                    <Button
+                        variant="secondary"
+                        size="md"
+                        icon={<FolderSearch size={16} />}
+                        loading={checkingFiles}
+                        disabled={isEmpty || checkingFiles}
+                        onClick={() => {
+                            void handleCheckFiles();
+                        }}
+                    >
+                        {t('download.check_files')}
+                    </Button>
+                </SongToolbar>
             </div>
 
             {isEmpty ? (
