@@ -1,10 +1,7 @@
 {
-    "version": "1.0.83",
+    "version": "1.0.84",
     "changeLog": [
-        "缓冲追不上时留在当前音源继续播放，不再停几秒就换源",
-        "榜单按原曲匹配，短歌和带括号的歌名也能对上",
-        "换源时立刻显示加载，找不到音源会提示并播放下一首",
-        "更新默认走国内镜像，可在常规设置里关闭"
+        "更新镜像改为 gh-proxy.org、gh-proxy.com、cdn.gh-proxy.org，按当前网络速度依次尝试"
     ],
     "download": [
         "https://github.com/martjay/free-music-online/releases/latest"
