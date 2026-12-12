@@ -1437,6 +1437,12 @@ class TrackPlayer {
     private watchStalledPlayback(): void {
         window.setInterval(() => {
             if (this.switchingSource || Date.now() < this.stallRetryNotBefore) return;
+            // 最小化或收到托盘后时钟会停。这时换源会把还在播的声音拆掉。
+            if (document.hidden) {
+                this.lastProgressAt = Date.now();
+                this.stallArmedAt = 0;
+                return;
+            }
             const state = store.get(playerStateAtom);
             if (state !== PlayerState.Playing && state !== PlayerState.Buffering) {
                 this.lastProgressAt = Date.now();

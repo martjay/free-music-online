@@ -323,11 +323,17 @@ unsafe extern "system" fn subclass_proc(
         }
     }
     if msg == WM_COMMAND {
-        let command = match (wparam.0 & 0xffff) as u32 {
-            BUTTON_PREV => Some("previous"),
-            BUTTON_PLAY => Some("play-pause"),
-            BUTTON_NEXT => Some("next"),
-            _ => None,
+        // 只有缩略图按钮的点击才算。更新图标也会带同一个按钮编号，不能当成用户按了播放。
+        const THBN_CLICKED: usize = 0x1800;
+        let command = if ((wparam.0 >> 16) & 0xffff) == THBN_CLICKED {
+            match (wparam.0 & 0xffff) as u32 {
+                BUTTON_PREV => Some("previous"),
+                BUTTON_PLAY => Some("play-pause"),
+                BUTTON_NEXT => Some("next"),
+                _ => None,
+            }
+        } else {
+            None
         };
         if let Some(command) = command {
             if let Some(app) = TASKBAR_APP.get() {

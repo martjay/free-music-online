@@ -12,7 +12,11 @@ import { PlayerState, ErrorReason } from '@common/constant';
 import requestForwarder from '@infra/requestForwarder/renderer';
 import { syncKV } from '@renderer/common/kvStore';
 import type { IResolvedMediaSource } from './types';
-import { setMediaSessionMetadata, setMediaSessionPlaybackState } from './mediaSession';
+import {
+    setMediaSessionMetadata,
+    setMediaSessionPlaybackState,
+    setMediaSessionPosition,
+} from './mediaSession';
 
 // ─── 事件类型 ───
 
@@ -83,6 +87,11 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     /** 用户选择的音量和倍速。换音源时播放器可能把它们复位，不能写回设置。 */
     private intendedVolume = 1;
     private intendedSpeed = 1;
+    /** load() 会把元素时钟清掉，界面要继续用暂停前的时长。 */
+    private lastKnownDuration = Number.NaN;
+    private lastPositionPostedAt = 0;
+    /** 连续几次自己恢复仍被立刻停掉，就交给用户点播放。 */
+    private unexpectedPauseBurst = 0;
 
     get playerState(): PlayerState {
         return this._playerState;
@@ -102,6 +111,10 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     }
 
     get currentTime(): number {
+        // 暂停时元素时钟会被 load() 清掉，对外仍报暂停前的位置。
+        if (this.holdPause && this.parkedTime != null && Number.isFinite(this.parkedTime)) {
+            return this.parkedTime;
+        }
         const time = this.audio.currentTime;
         return Number.isFinite(time) ? time : 0;
     }
@@ -130,6 +143,11 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.audio.defaultPlaybackRate = this.intendedSpeed;
         this.audio.playbackRate = this.intendedSpeed;
         this.bindEvents();
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState !== 'visible') return;
+            this.unexpectedPauseBurst = 0;
+            this.recoverUnexpectedPause();
+        });
     }
 
     prepareTrack(musicItem: IMusicItemSlim): void {
@@ -241,6 +259,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     play(): void {
         this.holdPause = false;
         this.retainStateOnPause = false;
+        this.unexpectedPauseBurst = 0;
         const generation = ++this.playGeneration;
         const parked = this.parkedTime;
         this.parkedTime = null;
@@ -280,6 +299,8 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.pendingHlsPlay = false;
         const time = this.audio.currentTime;
         if (Number.isFinite(time) && time > 0.05) this.parkedTime = time;
+        const duration = this.audio.duration;
+        if (Number.isFinite(duration) && duration > 0) this.lastKnownDuration = duration;
         this.audio.pause();
         this.audio.muted = true;
         if (this.hls) {
@@ -295,11 +316,25 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         if (!retainState && (this.hasSource || this.hls)) {
             this.setPlayerState(PlayerState.Paused);
         }
+        // load() 会把 currentTime 打回 0，并再发一次 timeupdate。界面仍停在刚才的位置。
+        this.emitFrozenProgress();
     }
 
     seekTo(seconds: number): void {
-        if (this.hasSource && isFinite(seconds)) {
-            this.audio.currentTime = Math.min(seconds, this.audio.duration || Infinity);
+        if (!isFinite(seconds)) return;
+        const duration = this.knownDuration();
+        const target =
+            duration != null ? Math.min(Math.max(0, seconds), duration) : Math.max(0, seconds);
+        if (this.holdPause) {
+            this.parkedTime = target;
+            this.emitFrozenProgress();
+        }
+        if (this.hasSource) {
+            try {
+                this.audio.currentTime = target;
+            } catch {
+                /* 暂停后正在重新装载，元数据还没回来 */
+            }
         }
     }
 
@@ -390,6 +425,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
                 this.audio.muted = true;
                 return;
             }
+            this.unexpectedPauseBurst = 0;
             this.pendingHlsPlay = false;
             this.setPlayerState(PlayerState.Playing);
             setMediaSessionPlaybackState('playing');
@@ -397,6 +433,16 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
 
         this.audio.onpause = () => {
             if (this.retainStateOnPause) return;
+            // 用户点的暂停已经把 holdPause 设上。没设上的是窗口被挡住或系统把元素停掉。
+            if (
+                !this.holdPause &&
+                !this.audio.ended &&
+                this.audio.error == null &&
+                this.hasSource
+            ) {
+                this.recoverUnexpectedPause();
+                return;
+            }
             this.setPlayerState(PlayerState.Paused);
             setMediaSessionPlaybackState('paused');
         };
@@ -413,10 +459,18 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         };
 
         this.audio.ontimeupdate = () => {
-            this.emit('timeUpdate', {
-                currentTime: this.audio.currentTime,
-                duration: this.audio.duration,
-            });
+            const rawDuration = this.audio.duration;
+            if (Number.isFinite(rawDuration) && rawDuration > 0) {
+                this.lastKnownDuration = rawDuration;
+            }
+            if (this.holdPause) {
+                this.emitFrozenProgress();
+                return;
+            }
+            const duration = this.knownDuration() ?? rawDuration;
+            const currentTime = this.audio.currentTime;
+            this.emit('timeUpdate', { currentTime, duration });
+            this.postMediaPosition(currentTime, duration);
         };
 
         this.audio.onended = () => {
@@ -439,6 +493,58 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
             }
             this.emit('speedChange', this.audio.playbackRate);
         };
+    }
+
+    /** 元素自己停了，而且用户没有点暂停。试着把声音拉回来。 */
+    private recoverUnexpectedPause(): void {
+        if (this.holdPause || this.retainStateOnPause || !this.hasSource) return;
+        if (this.audio.ended || this.audio.error) return;
+        if (!this.audio.paused) return;
+        const duration = this.knownDuration();
+        if (duration != null && this.audio.currentTime >= duration - 0.4) return;
+        if (this.unexpectedPauseBurst >= 3) {
+            this.setPlayerState(PlayerState.Paused);
+            setMediaSessionPlaybackState('paused');
+            return;
+        }
+        this.unexpectedPauseBurst += 1;
+        window.setTimeout(() => {
+            if (this.holdPause || this.retainStateOnPause || !this.hasSource) return;
+            if (this.audio.ended || this.audio.error || !this.audio.paused) return;
+            void this.audio.play().catch(() => {
+                if (this.holdPause) return;
+                this.setPlayerState(PlayerState.Paused);
+                setMediaSessionPlaybackState('paused');
+            });
+        }, 0);
+    }
+
+    private knownDuration(): number | null {
+        if (Number.isFinite(this.lastKnownDuration) && this.lastKnownDuration > 0) {
+            return this.lastKnownDuration;
+        }
+        const duration = this.audio.duration;
+        if (Number.isFinite(duration) && duration > 0) return duration;
+        return null;
+    }
+
+    /** 暂停后 load() 会把元素进度清零。界面继续显示暂停前的位置。 */
+    private emitFrozenProgress(): void {
+        const currentTime =
+            this.parkedTime != null && Number.isFinite(this.parkedTime)
+                ? this.parkedTime
+                : this.audio.currentTime;
+        this.emit('timeUpdate', {
+            currentTime,
+            duration: this.knownDuration() ?? this.audio.duration,
+        });
+    }
+
+    private postMediaPosition(position: number, duration: number): void {
+        const now = Date.now();
+        if (now - this.lastPositionPostedAt < 1000) return;
+        this.lastPositionPostedAt = now;
+        setMediaSessionPosition(position, duration, this.audio.playbackRate);
     }
 
     private setPlayerState(state: PlayerState): void {
