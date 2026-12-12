@@ -257,11 +257,38 @@ fn handle_request(request: tiny_http::Request, _app: AppHandle, expected_token: 
         .and_then(|h| serde_json::from_str(h).ok())
         .unwrap_or_default();
 
-    // 写透缓存：命中则直接从磁盘响应（含 Range），不再访问网络。
     let cache_headers: Vec<(String, String)> = extra_headers
         .iter()
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
+
+    let proxy = match crate::commands::http_proxy::parse_outbound_proxy(
+        params.get("proxy").map(String::as_str),
+    ) {
+        Ok(proxy) => proxy,
+        Err(err) => {
+            respond_plain(request, 400, &err);
+            return;
+        }
+    };
+
+    // 后台预取和正在播放的请求共用同一条整首下载，避免两路同时写一个文件。
+    if params.get("prefetch").is_some_and(|value| value == "1") {
+        if !public_only && crate::commands::stream_cache::is_cached(&parsed_target, &cache_headers) {
+            respond_plain(request, 204, "already cached");
+            return;
+        }
+        kick_live_download(
+            params.get("proxy").cloned(),
+            public_resolution.clone(),
+            parsed_target,
+            extra_headers,
+        );
+        respond_plain(request, 202, "prefetch started");
+        return;
+    }
+
+    // 写透缓存：命中则直接从磁盘响应（含 Range），不再访问网络。
     let request = if public_only {
         request
     } else {
@@ -275,37 +302,35 @@ fn handle_request(request: tiny_http::Request, _app: AppHandle, expected_token: 
         }
     };
 
-    let proxy = match crate::commands::http_proxy::parse_outbound_proxy(
-        params.get("proxy").map(String::as_str),
-    ) {
-        Ok(proxy) => proxy,
+    let client = match build_client(proxy, public_resolution.as_ref()) {
+        Ok(client) => client,
         Err(err) => {
-            respond_plain(request, 400, &err);
+            respond_plain(request, 500, &err);
             return;
         }
     };
-    let mut client_builder = crate::commands::http_proxy::apply_blocking_proxy(
-        reqwest::blocking::Client::builder()
-            .danger_accept_invalid_certs(true)
-            .connect_timeout(Duration::from_secs(15)),
-        proxy,
-    );
-    if let Some((host, resolved_address)) = &public_resolution {
-        client_builder = client_builder.redirect(reqwest::redirect::Policy::none());
-        if let Some(address) = resolved_address {
-            // 将校验过的 DNS 结果固定到实际连接，阻止校验后 DNS rebinding。
-            client_builder = client_builder.resolve(host, *address);
+
+    // 整首还没下完时，也从正在写的文件里给。浏览器暂停读取不会停掉下载。
+    let request = if !public_only && matches!(request.method(), tiny_http::Method::Get) {
+        let range = request
+            .headers()
+            .iter()
+            .find(|header| header.field.equiv("Range"))
+            .map(|header| header.value.as_str().to_string());
+        match serve_live_download(
+            request,
+            params.get("proxy").cloned(),
+            public_resolution.clone(),
+            parsed_target.clone(),
+            extra_headers.clone(),
+            &cache_headers,
+            range,
+        ) {
+            None => return,
+            Some(request) => request,
         }
     } else {
-        // 插件音源保留原有局域网与有限重定向能力。
-        client_builder = client_builder.redirect(reqwest::redirect::Policy::limited(10));
-    }
-    let client = match client_builder.build() {
-        Ok(client) => client,
-        Err(err) => {
-            respond_plain(request, 500, &format!("client build failed: {err}"));
-            return;
-        }
+        request
     };
 
     let mut upstream = client.get(parsed_target.clone());
@@ -408,6 +433,360 @@ fn handle_request(request: tiny_http::Request, _app: AppHandle, expected_token: 
     )
     .with_chunked_threshold(usize::MAX);
     let _ = request.respond(tiny_response);
+}
+
+/// 播放请求从正在落盘的整首里读。`None` 表示已经把响应写回浏览器。
+fn serve_live_download(
+    request: tiny_http::Request,
+    proxy_spec: Option<String>,
+    resolution: Option<(String, Option<SocketAddr>)>,
+    target: reqwest::Url,
+    headers: HashMap<String, String>,
+    cache_headers: &[(String, String)],
+    range: Option<String>,
+) -> Option<tiny_http::Request> {
+    use crate::commands::stream_cache::{join_live_download, LiveRole};
+
+    let Some(role) = join_live_download(&target, cache_headers) else {
+        return Some(request);
+    };
+    match role {
+        LiveRole::Follower(live) => respond_live(request, &live, range.as_deref()),
+        LiveRole::Leader(live) => {
+            let pumping = live.clone();
+            tauri::async_runtime::spawn(async move {
+                if pull_live_async(proxy_spec, resolution, target, headers, pumping.clone())
+                    .await
+                    .is_err()
+                {
+                    pumping.mark_failed();
+                }
+            });
+            respond_live(request, &live, range.as_deref())
+        }
+    }
+}
+
+fn kick_live_download(
+    proxy_spec: Option<String>,
+    resolution: Option<(String, Option<SocketAddr>)>,
+    target: reqwest::Url,
+    headers: HashMap<String, String>,
+) {
+    let pairs: Vec<(String, String)> = headers
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let Some(crate::commands::stream_cache::LiveRole::Leader(live)) =
+        crate::commands::stream_cache::join_live_download(&target, &pairs)
+    else {
+        return;
+    };
+    let pumping = live.clone();
+    tauri::async_runtime::spawn(async move {
+        if pull_live_async(proxy_spec, resolution, target, headers, pumping.clone())
+            .await
+            .is_err()
+        {
+            pumping.mark_failed();
+        }
+    });
+}
+
+/// 把整首音频写进缓存文件。某一段超过 12 秒没有新字节就断开，用 Range 从断点续。
+/// 阻塞客户端没有分段读超时，所以走异步客户端，总时长不设上限。
+async fn pull_live_async(
+    proxy_spec: Option<String>,
+    resolution: Option<(String, Option<SocketAddr>)>,
+    target: reqwest::Url,
+    headers: HashMap<String, String>,
+    live: std::sync::Arc<crate::commands::stream_cache::LiveDownload>,
+) -> Result<(), ()> {
+    let proxy = crate::commands::http_proxy::parse_outbound_proxy(proxy_spec.as_deref())
+        .map_err(|_| ())?;
+    let client = build_async_client(proxy, resolution.as_ref())?;
+    let mut offset = live.written();
+    let mut total = 0u64;
+    let mut ready = false;
+    let mut file = None;
+    let mut attempts = 0u32;
+    while attempts < 6 && !live.is_failed() {
+        let response = match send_whole_file_async(&client, &target, &headers, offset).await {
+            Ok(response) => response,
+            Err(()) => {
+                attempts += 1;
+                continue;
+            }
+        };
+        let status = response.status().as_u16();
+        if !ready {
+            if status == 416 && offset > 0 {
+                live.set_ready(offset, "application/octet-stream");
+                live.mark_finished();
+                return Ok(());
+            }
+            let Some((len, mime)) = whole_audio_info_async(&response) else {
+                return Err(());
+            };
+            if !crate::commands::stream_cache::cacheable_whole_audio(&mime, len) || offset > len {
+                return Err(());
+            }
+            total = len;
+            live.set_ready(total, &mime);
+            ready = true;
+            if offset >= total {
+                live.mark_finished();
+                return Ok(());
+            }
+            file = Some(live.open_writer().map_err(|_| ())?);
+        } else if status == 416 {
+            break;
+        }
+        let Some(writer) = file.as_mut() else {
+            return Err(());
+        };
+        offset = pull_chunks(response, &live, writer, offset, total).await;
+        if offset >= total {
+            live.mark_finished();
+            return Ok(());
+        }
+        attempts += 1;
+    }
+    if live.written() >= total && total > 0 {
+        live.mark_finished();
+        Ok(())
+    } else {
+        Err(())
+    }
+}
+
+fn build_async_client(
+    proxy: crate::commands::http_proxy::OutboundProxy,
+    public_resolution: Option<&(String, Option<SocketAddr>)>,
+) -> Result<reqwest::Client, ()> {
+    let mut builder = crate::commands::http_proxy::apply_async_proxy(
+        reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .connect_timeout(Duration::from_secs(15)),
+        proxy,
+    );
+    if let Some((host, resolved_address)) = public_resolution {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+        if let Some(address) = resolved_address {
+            builder = builder.resolve(host, *address);
+        }
+    } else {
+        builder = builder.redirect(reqwest::redirect::Policy::limited(10));
+    }
+    builder.build().map_err(|_| ())
+}
+
+async fn send_whole_file_async(
+    client: &reqwest::Client,
+    target: &reqwest::Url,
+    headers: &HashMap<String, String>,
+    offset: u64,
+) -> Result<reqwest::Response, ()> {
+    let mut upstream = client.get(target.clone());
+    for (key, value) in headers {
+        if is_forbidden_header(key) {
+            continue;
+        }
+        if let (Ok(name), Ok(val)) = (
+            reqwest::header::HeaderName::from_bytes(key.as_bytes()),
+            reqwest::header::HeaderValue::from_str(value),
+        ) {
+            upstream = upstream.header(name, val);
+        }
+    }
+    if offset > 0 {
+        upstream = upstream.header("Range", format!("bytes={offset}-"));
+    }
+    tokio::time::timeout(Duration::from_secs(20), upstream.send())
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())
+}
+
+fn whole_audio_info_async(response: &reqwest::Response) -> Option<(u64, String)> {
+    let mime = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let status = response.status().as_u16();
+    let total = if status == 200 {
+        response.content_length()?
+    } else if status == 206 {
+        let header = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)?
+            .to_str()
+            .ok()?;
+        header.rsplit('/').next()?.trim().parse().ok()?
+    } else {
+        return None;
+    };
+    Some((total, mime))
+}
+
+/// 把这一段响应写进文件。返回写到的位置。超时或读失败时停在当前位置，交给外层续下。
+async fn pull_chunks(
+    mut response: reqwest::Response,
+    live: &std::sync::Arc<crate::commands::stream_cache::LiveDownload>,
+    file: &mut std::fs::File,
+    mut offset: u64,
+    total: u64,
+) -> u64 {
+    if response.status().as_u16() == 200 && offset > 0 {
+        let mut skipped = 0u64;
+        while skipped < offset && !live.is_failed() {
+            let bytes = match next_chunk(&mut response).await {
+                Some(bytes) => bytes,
+                None => return offset,
+            };
+            let need = (offset - skipped) as usize;
+            if bytes.len() <= need {
+                skipped += bytes.len() as u64;
+                continue;
+            }
+            let rest = &bytes[need..];
+            let take = rest.len().min((total - offset) as usize);
+            if take == 0 || live.append(file, &rest[..take]).is_err() {
+                return offset;
+            }
+            offset += take as u64;
+            skipped = offset;
+        }
+    }
+    while offset < total && !live.is_failed() {
+        let bytes = match next_chunk(&mut response).await {
+            Some(bytes) => bytes,
+            None => break,
+        };
+        let take = bytes.len().min((total - offset) as usize);
+        if take == 0 {
+            break;
+        }
+        if live.append(file, &bytes[..take]).is_err() {
+            break;
+        }
+        offset += take as u64;
+    }
+    offset
+}
+
+async fn next_chunk(response: &mut reqwest::Response) -> Option<Vec<u8>> {
+    match tokio::time::timeout(Duration::from_secs(12), response.chunk()).await {
+        Ok(Ok(Some(bytes))) if !bytes.is_empty() => Some(bytes.to_vec()),
+        _ => None,
+    }
+}
+
+/// 已经把响应交给浏览器时返回 `None`。还不能从文件读时把请求交还。
+fn respond_live(
+    request: tiny_http::Request,
+    live: &std::sync::Arc<crate::commands::stream_cache::LiveDownload>,
+    range: Option<&str>,
+) -> Option<tiny_http::Request> {
+    if !live.wait_ready(Duration::from_secs(20)) {
+        // 头还没到，或上游不是整首音频。停掉这条下载，把请求交回原来的转发。
+        live.mark_failed();
+        return Some(request);
+    }
+    let total = live.total();
+    if total == 0 {
+        return Some(request);
+    }
+    let parsed = match range {
+        Some(value) => parse_byte_range(value, total),
+        None => ParsedByteRange::Full,
+    };
+    // 拖到文件还没写到的位置时，这一次直接向上游要这一段，整首下载继续在后台写。
+    if let ParsedByteRange::Single { start, .. } = parsed {
+        if start > live.written() {
+            return Some(request);
+        }
+    }
+    if parsed == ParsedByteRange::Unsatisfiable {
+        let mut headers = Vec::new();
+        push_header(&mut headers, "Access-Control-Allow-Origin", "*");
+        push_header(&mut headers, "Accept-Ranges", "bytes");
+        push_header(
+            &mut headers,
+            "Content-Range",
+            &format!("bytes */{total}"),
+        );
+        let response = tiny_http::Response::new(
+            tiny_http::StatusCode(416),
+            headers,
+            std::io::empty(),
+            Some(0),
+            None,
+        )
+        .with_chunked_threshold(usize::MAX);
+        let _ = request.respond(response);
+        return None;
+    }
+    let (status, start, slice_len, content_range) = match parsed {
+        ParsedByteRange::Single { start, end } => {
+            let len = end - start + 1;
+            (206u16, start, len, Some(format!("bytes {start}-{end}/{total}")))
+        }
+        ParsedByteRange::Full | ParsedByteRange::Unsatisfiable => (200u16, 0, total, None),
+    };
+    let Ok(reader) = live.open_reader(start, start + slice_len) else {
+        live.mark_failed();
+        return Some(request);
+    };
+    let mut headers = Vec::new();
+    push_header(&mut headers, "Access-Control-Allow-Origin", "*");
+    push_header(
+        &mut headers,
+        "Access-Control-Expose-Headers",
+        "Content-Range, Accept-Ranges, Content-Length",
+    );
+    push_header(&mut headers, "Accept-Ranges", "bytes");
+    push_header(&mut headers, "Content-Type", &live.mime());
+    if let Some(value) = content_range {
+        push_header(&mut headers, "Content-Range", &value);
+    }
+    let response = tiny_http::Response::new(
+        tiny_http::StatusCode(status),
+        headers,
+        reader,
+        usize::try_from(slice_len).ok(),
+        None,
+    )
+    .with_chunked_threshold(usize::MAX);
+    let _ = request.respond(response);
+    None
+}
+
+fn build_client(
+    proxy: crate::commands::http_proxy::OutboundProxy,
+    public_resolution: Option<&(String, Option<SocketAddr>)>,
+) -> Result<reqwest::blocking::Client, String> {
+    let mut client_builder = crate::commands::http_proxy::apply_blocking_proxy(
+        reqwest::blocking::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .connect_timeout(Duration::from_secs(15)),
+        proxy,
+    );
+    if let Some((host, resolved_address)) = public_resolution {
+        client_builder = client_builder.redirect(reqwest::redirect::Policy::none());
+        if let Some(address) = resolved_address {
+            // 将校验过的 DNS 结果固定到实际连接，阻止校验后 DNS rebinding。
+            client_builder = client_builder.resolve(host, *address);
+        }
+    } else {
+        // 插件音源保留原有局域网与有限重定向能力。
+        client_builder = client_builder.redirect(reqwest::redirect::Policy::limited(10));
+    }
+    client_builder
+        .build()
+        .map_err(|err| format!("client build failed: {err}"))
 }
 
 /// 发送纯文本响应（Request::respond 按值消费，故这里取所有权）
@@ -1002,5 +1381,88 @@ mod tests {
         let _ = std::fs::remove_file(&temp_audio);
         let _ = std::fs::remove_file(&temp_large);
         let _ = std::fs::remove_file(&temp_txt);
+    }
+
+    #[test]
+    fn live_download_resumes_after_the_upstream_stops_sending() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        crate::commands::stream_cache::ensure_test_root();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let accept_wait = |listener: &TcpListener| {
+                let started = std::time::Instant::now();
+                loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            stream.set_nonblocking(false).unwrap();
+                            return stream;
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            if started.elapsed() > std::time::Duration::from_secs(25) {
+                                panic!("timed out waiting for connection");
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                        Err(err) => panic!("{err}"),
+                    }
+                }
+            };
+            let read_headers = |stream: &mut std::net::TcpStream| {
+                let mut buf = Vec::new();
+                let mut byte = [0u8; 1];
+                while !buf.windows(4).any(|window| window == b"\r\n\r\n") {
+                    if stream.read(&mut byte).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    buf.push(byte[0]);
+                }
+                String::from_utf8_lossy(&buf).to_ascii_lowercase()
+            };
+
+            let mut first = accept_wait(&listener);
+            let _ = read_headers(&mut first);
+            first
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 16\r\nConnection: close\r\n\r\nabcdefgh",
+                )
+                .unwrap();
+            first.flush().unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(14));
+            drop(first);
+
+            let mut second = accept_wait(&listener);
+            let request = read_headers(&mut second);
+            assert!(request.contains("range: bytes=8-"), "{request}");
+            second
+                .write_all(
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Type: audio/mpeg\r\nContent-Range: bytes 8-15/16\r\nContent-Length: 8\r\nConnection: close\r\n\r\nijklmnop",
+                )
+                .unwrap();
+            second.flush().unwrap();
+        });
+
+        let url = reqwest::Url::parse(&format!("http://127.0.0.1:{port}/stall.mp3")).unwrap();
+        let headers: Vec<(String, String)> = Vec::new();
+        let live = match crate::commands::stream_cache::join_live_download(&url, &headers).unwrap() {
+            crate::commands::stream_cache::LiveRole::Leader(live) => live,
+            crate::commands::stream_cache::LiveRole::Follower(_) => panic!("expected leader"),
+        };
+        let result = tokio::runtime::Runtime::new().unwrap().block_on(pull_live_async(
+            Some("direct".to_string()),
+            None,
+            url,
+            HashMap::new(),
+            live.clone(),
+        ));
+        assert!(result.is_ok(), "download should finish after the stalled body resumes");
+        let mut reader = live.open_reader(0, 16).unwrap();
+        let mut got = Vec::new();
+        reader.read_to_end(&mut got).unwrap();
+        assert_eq!(got, b"abcdefghijklmnop");
+        server.join().unwrap();
     }
 }

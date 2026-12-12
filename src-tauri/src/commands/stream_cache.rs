@@ -6,11 +6,13 @@
 //! 缓存目录放在应用 cache 目录下的 `stream-cache`，每个文件配一个 `.meta`
 //! 记录长度与 MIME。只有完整写完的文件才会被当作可命中缓存。
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use reqwest::Url;
 use tauri::{AppHandle, Manager};
@@ -172,11 +174,32 @@ fn read_meta(path: &Path) -> Option<CacheMeta> {
     })
 }
 
+pub(crate) fn cacheable_whole_audio(mime: &str, total: u64) -> bool {
+    total > 0 && total <= MAX_FILE_BYTES && looks_like_audio(mime)
+}
+
 fn looks_like_audio(mime: &str) -> bool {
     let lower = mime.to_ascii_lowercase();
     lower.starts_with("audio/")
         || lower.starts_with("video/mp4")
         || lower.contains("octet-stream")
+}
+
+/// 是否已经有完整缓存可以命中（不起 HTTP 响应）。
+pub fn is_cached(target: &Url, headers: &[(String, String)]) -> bool {
+    if !enabled() {
+        return false;
+    }
+    let key = cache_key(target, headers);
+    let Some((bin, meta_path)) = cache_paths(&key) else {
+        return false;
+    };
+    let Some(meta) = read_meta(&meta_path) else {
+        return false;
+    };
+    fs::metadata(&bin)
+        .map(|value| value.len() == meta.len)
+        .unwrap_or(false)
 }
 
 /// 命中完整缓存时直接响应，返回 `None`；未命中把 request 原样还回去。
@@ -379,7 +402,251 @@ pub fn begin_write(
     covers_whole_file: bool,
     method_is_get: bool,
 ) -> Option<CacheWriter> {
-    if !enabled() || !covers_whole_file || !method_is_get {
+    if !method_is_get {
+        return None;
+    }
+    start_write(target, headers, content_type, total, covers_whole_file, "part")
+}
+
+/// 一首歌正在下完整首。浏览器停下不读时，下载线程继续写文件；
+/// 浏览器再要数据时从文件里接着给，不用把正在响的声音拆掉重开。
+pub struct LiveDownload {
+    key: String,
+    path: PathBuf,
+    meta_path: PathBuf,
+    /// 已经落盘、读者可以读到的字节数。接着下时从这里续。
+    written: AtomicU64,
+    total: AtomicU64,
+    mime: Mutex<String>,
+    ready: AtomicBool,
+    done: AtomicBool,
+    failed: AtomicBool,
+    readers: AtomicUsize,
+    lock: Mutex<()>,
+    cv: Condvar,
+}
+
+static LIVE: OnceLock<Mutex<HashMap<String, Arc<LiveDownload>>>> = OnceLock::new();
+
+fn live_map() -> &'static Mutex<HashMap<String, Arc<LiveDownload>>> {
+    LIVE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub enum LiveRole {
+    /// 这次请求负责把整首拉完。
+    Leader(Arc<LiveDownload>),
+    /// 已经有人在拉，读者等它的文件即可。
+    Follower(Arc<LiveDownload>),
+}
+
+/// 同一首歌只保留一条整首下载。缓存未启用时返回 `None`。
+pub fn join_live_download(target: &Url, headers: &[(String, String)]) -> Option<LiveRole> {
+    if !enabled() {
+        return None;
+    }
+    let key = cache_key(target, headers);
+    let (bin, meta_path) = cache_paths(&key)?;
+    let mut map = live_map().lock().ok()?;
+    if let Some(existing) = map.get(&key) {
+        if !existing.failed.load(Ordering::Acquire) {
+            return Some(LiveRole::Follower(existing.clone()));
+        }
+        map.remove(&key);
+    }
+    let existing_len = fs::metadata(&bin).map(|meta| meta.len()).unwrap_or(0);
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(existing_len == 0)
+        .open(&bin)
+        .ok()?;
+    drop(file);
+    let live = Arc::new(LiveDownload {
+        key,
+        path: bin,
+        meta_path,
+        written: AtomicU64::new(existing_len),
+        total: AtomicU64::new(0),
+        mime: Mutex::new(String::new()),
+        ready: AtomicBool::new(false),
+        done: AtomicBool::new(false),
+        failed: AtomicBool::new(false),
+        readers: AtomicUsize::new(0),
+        lock: Mutex::new(()),
+        cv: Condvar::new(),
+    });
+    map.insert(live.key.clone(), live.clone());
+    Some(LiveRole::Leader(live))
+}
+
+impl LiveDownload {
+    pub fn written(&self) -> u64 {
+        self.written.load(Ordering::Acquire)
+    }
+
+    pub fn is_failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+    }
+
+    pub fn total(&self) -> u64 {
+        self.total.load(Ordering::Acquire)
+    }
+
+    pub fn mime(&self) -> String {
+        self.mime.lock().ok().map(|value| value.clone()).unwrap_or_default()
+    }
+
+    /// 响应头已经知道整首长度。读者可以开始从文件里给浏览器送数据。
+    pub fn set_ready(&self, total: u64, mime: &str) {
+        if let Ok(mut slot) = self.mime.lock() {
+            *slot = mime.to_string();
+        }
+        self.total.store(total, Ordering::Release);
+        self.ready.store(true, Ordering::Release);
+        self.cv.notify_all();
+    }
+
+    pub fn wait_ready(&self, timeout: Duration) -> bool {
+        let started = Instant::now();
+        while !self.ready.load(Ordering::Acquire) && !self.failed.load(Ordering::Acquire) {
+            if started.elapsed() >= timeout {
+                return false;
+            }
+            let Ok(guard) = self.lock.lock() else {
+                return false;
+            };
+            let _ = self
+                .cv
+                .wait_timeout(guard, Duration::from_millis(200))
+                .ok();
+        }
+        self.ready.load(Ordering::Acquire) && !self.failed.load(Ordering::Acquire)
+    }
+
+    pub fn mark_failed(self: &Arc<Self>) {
+        self.failed.store(true, Ordering::Release);
+        self.cv.notify_all();
+        self.remove_from_map();
+    }
+
+    pub fn mark_finished(self: &Arc<Self>) {
+        let total = self.total();
+        let mime = self.mime();
+        if total > 0 && !mime.is_empty() && self.written() >= total {
+            let encoded = serde_json::to_string(&mime)
+                .unwrap_or_else(|_| "\"application/octet-stream\"".to_string());
+            let _ = fs::write(
+                &self.meta_path,
+                format!("{{\"len\":{total},\"mime\":{encoded}}}"),
+            );
+        }
+        self.done.store(true, Ordering::Release);
+        self.cv.notify_all();
+        self.remove_from_map();
+    }
+
+    fn remove_from_map(self: &Arc<Self>) {
+        if let Ok(mut map) = live_map().lock() {
+            if map.get(&self.key).is_some_and(|item| Arc::ptr_eq(item, self)) {
+                map.remove(&self.key);
+            }
+        }
+    }
+
+    /// 打开一个只读句柄，从 `start` 读到 `end`（不含）。文件还没写到那里时会等。
+    pub fn open_reader(self: &Arc<Self>, start: u64, end: u64) -> io::Result<LiveReader> {
+        let file = File::open(&self.path)?;
+        self.readers.fetch_add(1, Ordering::AcqRel);
+        Ok(LiveReader {
+            file,
+            pos: start,
+            end,
+            download: self.clone(),
+        })
+    }
+
+    pub fn open_writer(&self) -> io::Result<File> {
+        let mut file = OpenOptions::new().write(true).open(&self.path)?;
+        file.seek(SeekFrom::Start(self.written()))?;
+        Ok(file)
+    }
+
+    pub fn append(&self, file: &mut File, data: &[u8]) -> io::Result<()> {
+        file.write_all(data)?;
+        file.flush()?;
+        self.written.fetch_add(data.len() as u64, Ordering::Release);
+        self.cv.notify_all();
+        Ok(())
+    }
+}
+
+/// 从正在增长的缓存文件里读一段。下载线程还没写到的位置会等，不会把连接拆掉。
+pub struct LiveReader {
+    file: File,
+    pos: u64,
+    end: u64,
+    download: Arc<LiveDownload>,
+}
+
+impl Read for LiveReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos >= self.end || buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            let written = self.download.written();
+            if self.pos < written {
+                let want = buf
+                    .len()
+                    .min((written - self.pos) as usize)
+                    .min((self.end - self.pos) as usize);
+                self.file.seek(SeekFrom::Start(self.pos))?;
+                let read = self.file.read(&mut buf[..want])?;
+                if read == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "live cache returned no bytes",
+                    ));
+                }
+                self.pos += read as u64;
+                return Ok(read);
+            }
+            if self.download.failed.load(Ordering::Acquire) {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "live download failed",
+                ));
+            }
+            if self.download.done.load(Ordering::Acquire) {
+                return Ok(0);
+            }
+            let Ok(guard) = self.download.lock.lock() else {
+                return Err(io::Error::other("live download lock poisoned"));
+            };
+            let _ = self
+                .download
+                .cv
+                .wait_timeout(guard, Duration::from_millis(200))
+                .map_err(|err| io::Error::other(err.to_string()))?;
+        }
+    }
+}
+
+impl Drop for LiveReader {
+    fn drop(&mut self) {
+        self.download.readers.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn start_write(
+    target: &Url,
+    headers: &[(String, String)],
+    content_type: Option<&str>,
+    total: Option<u64>,
+    covers_whole_file: bool,
+    part_suffix: &str,
+) -> Option<CacheWriter> {
+    if !enabled() || !covers_whole_file {
         return None;
     }
     let total = total?;
@@ -395,7 +662,13 @@ pub fn begin_write(
     if bin.exists() {
         return None;
     }
-    let part = bin.with_extension("part");
+    let part = bin.with_extension(part_suffix);
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&part)
+        .ok()?;
     let state = STATE.get()?;
     {
         let mut inflight = state.inflight.lock().ok()?;
@@ -404,12 +677,6 @@ pub fn begin_write(
         }
         inflight.push(part.clone());
     }
-    let file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&part)
-        .ok()?;
     Some(CacheWriter {
         file: Some(file),
         part,
@@ -639,5 +906,29 @@ mod roundtrip_tests {
         assert_eq!(partial.bytes().unwrap().as_ref(), &data[100..200]);
 
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn live_reader_waits_until_the_download_writes() {
+        ensure_test_root();
+        let url = Url::parse("https://cdn.example.com/live-grow.mp3").unwrap();
+        let headers = vec![("Referer".to_string(), "live".to_string())];
+        let live = match join_live_download(&url, &headers).unwrap() {
+            LiveRole::Leader(live) => live,
+            LiveRole::Follower(_) => panic!("expected a new download"),
+        };
+        live.set_ready(8, "audio/mpeg");
+        let pumping = live.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            let mut file = pumping.open_writer().unwrap();
+            pumping.append(&mut file, b"abcdefgh").unwrap();
+            pumping.mark_finished();
+        });
+        let mut reader = live.open_reader(0, 8).unwrap();
+        let mut got = Vec::new();
+        reader.read_to_end(&mut got).unwrap();
+        assert_eq!(got, b"abcdefgh");
+        writer.join().unwrap();
     }
 }

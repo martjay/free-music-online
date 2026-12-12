@@ -251,8 +251,20 @@ class TrackPlayer {
     private lastProgressTime = 0;
     private stallRetryNotBefore = 0;
     private stallArmedAt = 0;
+    private lastBufferedEnd = 0;
+    private bufferFrozenAt = 0;
+    /** 这一次卡顿里已经重拉过几次原地址。播起来就清零。 */
+    private stallReloads = 0;
     /** 缓冲追不上时进度会停几秒。4 秒就换源会把这次停顿拉长，死链才换。 */
     private static readonly STALL_SWITCH_MS = 15_000;
+    /** 连接一直在加载、缓冲却连续这么久不增长，就当成死流，趁缓冲还没播完重拉。 */
+    private static readonly BUFFER_STALL_RELOAD_MS = 4_000;
+    /** 两次重拉之间至少隔这么久，同一个地址不会被连着拆掉。 */
+    private static readonly STALL_RELOAD_RETRY_MS = 2_000;
+    /** 缓冲领先不到这么多秒才重拉。领先很多说明暂时不缺数据。 */
+    private static readonly BUFFER_RELOAD_LEAD = 20;
+    /** 同一段卡顿最多重拉几次，还不通就交给换源。 */
+    private static readonly MAX_STALL_RELOADS = 3;
     private static readonly SOURCE_UNHEALTHY_MS = 8 * 60 * 1000;
     private static readonly SOURCE_RESOLVE_TIMEOUT_MS = 5000;
     private static readonly PLAYBACK_START_TIMEOUT_MS = 12_000;
@@ -1402,6 +1414,8 @@ class TrackPlayer {
             this.lastProgressTime = currentTime;
             this.lastProgressAt = Date.now();
             this.stallArmedAt = 0;
+            this.stallReloads = 0;
+            this.bufferFrozenAt = 0;
             this.consecutiveErrors = 0;
         }
         this.notePlaybackThroughput(currentTime);
@@ -1434,18 +1448,42 @@ class TrackPlayer {
             });
     }
 
+    /**
+     * 浏览器下载够了就会自己停下，这时的网络状态是空闲，属于正常。
+     * 它一直在要数据、缓冲却不再增长，说明这条连接已经不给数据。
+     * 这里在缓冲还没播完时就拆掉重拉，声音就不会停几分钟。
+     */
     private watchStalledPlayback(): void {
         window.setInterval(() => {
-            if (this.switchingSource || Date.now() < this.stallRetryNotBefore) return;
-            // 最小化或收到托盘后时钟会停。这时换源会把还在播的声音拆掉。
-            if (document.hidden) {
-                this.lastProgressAt = Date.now();
+            const now = Date.now();
+            if (this.switchingSource || now < this.stallRetryNotBefore) return;
+
+            const waiting = this.audioController.isWaitingForData;
+            const bufferedEnd = this.audioController.bufferedEnd;
+            const starving = this.audioController.isStarvingNetwork;
+            // 已缓冲的时间点可以读时才信它。个别流不报缓冲区间，只能看 readyState。
+            const stalledNetwork = waiting || (bufferedEnd > 0 && starving);
+            if (bufferedEnd > this.lastBufferedEnd + 0.3) {
+                this.lastBufferedEnd = bufferedEnd;
+                this.bufferFrozenAt = 0;
+            } else if (stalledNetwork) {
+                if (!this.bufferFrozenAt) this.bufferFrozenAt = now;
+            } else {
+                this.bufferFrozenAt = 0;
+            }
+
+            // 最小化或收到托盘后，时钟可能停，但缓冲还够。这时不要拆掉还在响的声音。
+            // 缓冲已经见底或连接已经不给数据，窗口藏着也要重拉。
+            if (document.hidden && !stalledNetwork) {
+                this.lastProgressAt = now;
                 this.stallArmedAt = 0;
+                this.bufferFrozenAt = 0;
                 return;
             }
             const state = store.get(playerStateAtom);
             if (state !== PlayerState.Playing && state !== PlayerState.Buffering) {
-                this.lastProgressAt = Date.now();
+                this.lastProgressAt = now;
+                this.bufferFrozenAt = 0;
                 return;
             }
             const musicItem = store.get(currentMusicAtom);
@@ -1460,17 +1498,37 @@ class TrackPlayer {
                 return;
             }
             if (!this.lastProgressAt) {
-                this.lastProgressAt = Date.now();
+                this.lastProgressAt = now;
+                return;
+            }
+            const bufferFrozen =
+                this.bufferFrozenAt > 0 &&
+                now - this.bufferFrozenAt >= TrackPlayer.BUFFER_STALL_RELOAD_MS;
+            const bufferLow = waiting || bufferedEnd - liveTime < TrackPlayer.BUFFER_RELOAD_LEAD;
+            if (
+                stalledNetwork &&
+                bufferFrozen &&
+                bufferLow &&
+                liveTime > 1 &&
+                this.stallReloads < TrackPlayer.MAX_STALL_RELOADS
+            ) {
+                this.stallReloads += 1;
+                this.bufferFrozenAt = 0;
+                this.lastBufferedEnd = bufferedEnd;
+                this.lastProgressAt = now;
+                this.stallArmedAt = 0;
+                this.stallRetryNotBefore = now + TrackPlayer.STALL_RELOAD_RETRY_MS;
+                this.audioController.reloadKeepingPlace();
                 return;
             }
             const armedStall =
-                this.stallArmedAt > 0 &&
-                Date.now() - this.stallArmedAt >= TrackPlayer.STALL_SWITCH_MS;
-            if (!armedStall && Date.now() - this.lastProgressAt < TrackPlayer.STALL_SWITCH_MS) {
+                this.stallArmedAt > 0 && now - this.stallArmedAt >= TrackPlayer.STALL_SWITCH_MS;
+            if (!armedStall && now - this.lastProgressAt < TrackPlayer.STALL_SWITCH_MS) {
                 return;
             }
             this.stallArmedAt = 0;
-            this.lastProgressAt = Date.now();
+            this.lastProgressAt = now;
+            this.stallReloads = 0;
             void this.switchToAnotherSource(musicItem, {
                 resumeAt: progress.currentTime,
                 manual: false,
@@ -2035,6 +2093,10 @@ class TrackPlayer {
     private resetProgress(): void {
         store.set(progressAtom, { currentTime: 0, duration: Infinity });
         syncKV.remove('player.currentProgress');
+        // 新的一首：缓冲记录重新开始，别拿上一首的缓冲尽头比。
+        this.lastBufferedEnd = 0;
+        this.bufferFrozenAt = 0;
+        this.stallReloads = 0;
     }
 
     private isCurrentMusic(item: IMedia.IMediaBase | null): boolean {

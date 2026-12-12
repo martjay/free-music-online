@@ -1,8 +1,8 @@
 {
-    "version": "1.0.87",
+    "version": "1.0.88",
     "changeLog": [
-        "暂停后进度条仍停在当前播放位置",
-        "切到其他窗口或最小化时，歌曲不再自己停住"
+        "播放时会把整首歌继续缓冲完，中途不再突然没声",
+        "连接停住后会从原来的位置接着播，暂停按钮状态也会恢复"
     ],
     "download": [
         "https://github.com/martjay/free-music-online/releases/latest"

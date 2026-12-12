@@ -66,6 +66,14 @@ export interface IAudioController extends EventEmitter<IAudioControllerEvents> {
     readonly currentTime: number;
     /** 已经开始出声，或已经缓冲到可以出声。这时不要再当成失败换源。 */
     readonly isOutputStarted: boolean;
+    /** 元素还没暂停，但缓冲已经不够继续出声。 */
+    readonly isWaitingForData: boolean;
+    /** 元素正在向服务器要数据，却一直没有新数据进来。它自己下载够时会回到空闲。 */
+    readonly isStarvingNetwork: boolean;
+    /** 已缓冲到的时间点。流断掉时这个数字不再往前。 */
+    readonly bufferedEnd: number;
+    /** 同一地址重新拉流，并从断掉的位置继续。相当于用户点暂停再点播放。 */
+    reloadKeepingPlace(): void;
 }
 
 // ─── WebAudioController 实现 ───
@@ -126,6 +134,33 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         return (
             this.currentTime > 0.05 || this.audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
         );
+    }
+
+    get isWaitingForData(): boolean {
+        if (this.holdPause || !this.hasSource || this.audio.paused || this.audio.ended) {
+            return false;
+        }
+        if (this.audio.error) return false;
+        return this.audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
+    }
+
+    get isStarvingNetwork(): boolean {
+        if (this.holdPause || !this.hasSource || this.audio.paused || this.audio.ended) {
+            return false;
+        }
+        if (this.audio.error) return false;
+        return this.audio.networkState === HTMLMediaElement.NETWORK_LOADING;
+    }
+
+    get bufferedEnd(): number {
+        try {
+            const buffered = this.audio.buffered;
+            if (!buffered.length) return 0;
+            const end = buffered.end(buffered.length - 1);
+            return Number.isFinite(end) ? end : 0;
+        } catch {
+            return 0;
+        }
     }
 
     constructor() {
@@ -315,9 +350,30 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         }
         if (!retainState && (this.hasSource || this.hls)) {
             this.setPlayerState(PlayerState.Paused);
+        } else if (retainState) {
+            // 外面把界面设成缓冲时，内部状态也要跟着变。否则后面的 playing 会被当成重复状态丢掉。
+            this.setPlayerState(PlayerState.Buffering);
         }
         // load() 会把 currentTime 打回 0，并再发一次 timeupdate。界面仍停在刚才的位置。
         this.emitFrozenProgress();
+    }
+
+    /** 流还挂着但不再出声。拆掉这次请求，用原地址从当前位置再拉一次。 */
+    reloadKeepingPlace(): void {
+        if (this.holdPause || !this.hasSource || this.audio.ended) return;
+        const time = this.audio.currentTime;
+        if (Number.isFinite(time) && time > 0.05) this.parkedTime = time;
+        const duration = this.audio.duration;
+        if (Number.isFinite(duration) && duration > 0) this.lastKnownDuration = duration;
+        this.holdPause = true;
+        this.retainStateOnPause = true;
+        try {
+            this.audio.load();
+        } catch {
+            /* 个别环境不允许重复 load */
+        }
+        this.setPlayerState(PlayerState.Buffering);
+        this.play();
     }
 
     seekTo(seconds: number): void {
