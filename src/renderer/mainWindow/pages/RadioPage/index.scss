@@ -169,7 +169,7 @@
     z-index: 3;
     top: 76px;
     right: 16px;
-    bottom: 220px;
+    bottom: 108px;
     left: 16px;
     display: flex;
     flex-direction: column;
@@ -243,7 +243,7 @@
 .p-radio-explorer--mobile .p-radio-explorer__domestic {
     top: 108px;
     right: 8px;
-    bottom: 196px;
+    bottom: 108px;
     left: 8px;
     padding: 8px;
 }
@@ -881,6 +881,48 @@
 }
 
 // ─── 电台全屏浮动播放器面板 (HUD) ───
+
+.p-radio-explorer.is-domestic .p-radio-explorer__station-hud {
+    left: 16px;
+    right: 16px;
+    bottom: 12px;
+    width: auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+        'state controls'
+        'title controls'
+        'sub controls'
+        'meta controls';
+    align-items: center;
+    column-gap: 16px;
+    row-gap: 2px;
+    padding: 10px 14px;
+
+    h1 {
+        grid-area: title;
+        margin: 0;
+        font-size: 16px;
+    }
+
+    .p-radio-explorer__station-state {
+        grid-area: state;
+    }
+
+    .p-radio-explorer__station-sub {
+        grid-area: sub;
+    }
+
+    .p-radio-explorer__metadata {
+        grid-area: meta;
+        margin-top: 0;
+    }
+
+    .p-radio-explorer__controls {
+        grid-area: controls;
+        margin-top: 0;
+    }
+}
 
 .p-radio-explorer__station-hud {
     position: absolute;
@@ -1624,13 +1666,35 @@
         display: none;
     }
 
+    &.is-domestic .p-radio-explorer__domestic {
+        position: relative;
+        inset: auto;
+        order: 5;
+        flex: none;
+        max-height: min(62vh, 560px);
+        margin-bottom: 8px;
+    }
+
     &.is-domestic .p-radio-explorer__station-hud {
-        display: block;
-        left: 12px;
-        right: 12px;
-        bottom: 12px;
-        width: auto;
-        z-index: 8;
+        position: relative;
+        inset: auto;
+        order: 6;
+        display: grid;
+        width: 100%;
+        margin: 0 0 16px;
+        z-index: 1;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas:
+            'state'
+            'title'
+            'sub'
+            'meta'
+            'controls';
+    }
+
+    &.is-domestic .p-radio-explorer__controls {
+        flex-wrap: wrap;
+        justify-content: flex-start;
     }
 
     .p-radio-explorer__volume-ctrl {

@@ -18,6 +18,7 @@ import {
     LogIn,
     ListMusic,
     Heart,
+    FolderPlus,
 } from 'lucide-react';
 import { RequestStatus } from '@common/constant';
 import { isMobileApp } from '@common/runtimePlatform';
@@ -912,6 +913,7 @@ function PlaylistSongs({ playlist, onBack }: { playlist: INeteasePlaylist; onBac
             sheet={sheet}
             onBack={onBack}
             backLabel={t('netease.back_to_playlists')}
+            compact={!onBack}
             songs={songs}
             pageSongs={songWindow.slice}
             page={songWindow.page}

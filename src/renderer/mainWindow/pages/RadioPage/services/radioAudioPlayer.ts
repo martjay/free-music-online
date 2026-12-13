@@ -59,6 +59,9 @@ class RadioAudioPlayer {
     private audio: HTMLAudioElement;
     private hls: Hls | null = null;
     private loadSessionId = 0;
+    private reconnects = 0;
+    private reconnectTimer = 0;
+    private switching = false;
 
     constructor() {
         this.audio = new Audio();
@@ -72,6 +75,7 @@ class RadioAudioPlayer {
         };
 
         this.audio.onplaying = () => {
+            this.reconnects = 0;
             store.set(radioPlaybackStateAtom, 'playing');
             const station = store.get(radioCurrentStationAtom);
             if (station) {
@@ -86,9 +90,16 @@ class RadioAudioPlayer {
         };
 
         this.audio.onerror = () => {
+            if (this.switching) return;
             if (this.audio.src && store.get(radioPlaybackStateAtom) !== 'idle') {
-                store.set(radioPlaybackStateAtom, 'error');
+                this.scheduleReconnect();
             }
+        };
+
+        // 直播流经常在播完当前连接后触发 ended，需要重新接上，否则过一会儿就没声音。
+        this.audio.onended = () => {
+            if (this.switching || store.get(radioPlaybackStateAtom) === 'idle') return;
+            this.scheduleReconnect();
         };
     }
 
@@ -99,9 +110,12 @@ class RadioAudioPlayer {
         }
 
         const sessionId = ++this.loadSessionId;
+        window.clearTimeout(this.reconnectTimer);
+        this.switching = true;
         this.destroyHls();
         this.audio.pause();
         this.audio.removeAttribute('src');
+        this.switching = false;
 
         // 隔离：开始播放电台时，若音乐播放器正在播放音乐，则将其暂停
         if (musicStore.get(playerStateAtom) === PlayerState.Playing) {
@@ -115,20 +129,33 @@ class RadioAudioPlayer {
         const hlsStream = this.isHls(rawUrl, station);
 
         if (hlsStream && Hls.isSupported()) {
-            this.hls = new Hls({ enableWorker: true });
+            this.hls = new Hls({
+                enableWorker: true,
+                liveDurationInfinity: true,
+                manifestLoadingMaxRetry: 4,
+                levelLoadingMaxRetry: 4,
+                fragLoadingMaxRetry: 6,
+            });
             this.hls.attachMedia(this.audio);
             this.hls.once(Hls.Events.MANIFEST_PARSED, () => {
                 if (this.loadSessionId !== sessionId) return;
                 this.audio.play().catch(() => {
                     if (this.loadSessionId === sessionId) {
-                        store.set(radioPlaybackStateAtom, 'error');
+                        this.scheduleReconnect();
                     }
                 });
             });
             this.hls.on(Hls.Events.ERROR, (_evt, data) => {
-                if (this.loadSessionId === sessionId && data.fatal) {
-                    store.set(radioPlaybackStateAtom, 'error');
+                if (this.loadSessionId !== sessionId || !data.fatal) return;
+                if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+                    this.hls?.startLoad();
+                    return;
                 }
+                if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                    this.hls?.recoverMediaError();
+                    return;
+                }
+                this.scheduleReconnect();
             });
             this.hls.loadSource(rawUrl);
             return;
@@ -144,7 +171,7 @@ class RadioAudioPlayer {
             }
         } catch (err) {
             if (this.loadSessionId === sessionId) {
-                store.set(radioPlaybackStateAtom, 'error');
+                this.scheduleReconnect();
                 throw err;
             }
         }
@@ -200,6 +227,8 @@ class RadioAudioPlayer {
     /** 退出电台或停止播放：立即释放音频和 Hls 资源并重置状态 */
     stop(): void {
         this.loadSessionId++;
+        this.reconnects = 0;
+        window.clearTimeout(this.reconnectTimer);
         this.destroyHls();
         this.audio.pause();
         this.audio.removeAttribute('src');
@@ -223,18 +252,36 @@ class RadioAudioPlayer {
         return this.audio.volume;
     }
 
-    private destroyHls(): void {
-        if (this.hls) {
-            this.hls.destroy();
-            this.hls = null;
-        }
-    }
-
     replayCurrent(): void {
         const station = store.get(radioCurrentStationAtom);
         const playback = store.get(radioPlaybackStateAtom);
         if (!station || (playback !== 'playing' && playback !== 'buffering')) return;
         void this.play(station);
+    }
+
+    private scheduleReconnect(): void {
+        const station = store.get(radioCurrentStationAtom);
+        const state = store.get(radioPlaybackStateAtom);
+        if (!station || state === 'idle' || state === 'paused') return;
+        if (this.reconnects >= 3) {
+            store.set(radioPlaybackStateAtom, 'error');
+            return;
+        }
+        this.reconnects += 1;
+        window.clearTimeout(this.reconnectTimer);
+        const delay = 800 * this.reconnects;
+        this.reconnectTimer = window.setTimeout(() => {
+            const current = store.get(radioCurrentStationAtom);
+            if (!current || current.id !== station.id) return;
+            void this.play(current);
+        }, delay);
+    }
+
+    private destroyHls(): void {
+        if (this.hls) {
+            this.hls.destroy();
+            this.hls = null;
+        }
     }
 
     private isHls(url: string, station?: IRadioBrowserMusicItem): boolean {

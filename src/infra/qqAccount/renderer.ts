@@ -65,19 +65,30 @@ export default qqAccount;
  */
 export function useQqAccountStatus() {
     const [status, setStatus] = useState<IQqAccountStatus>(DISCONNECTED);
+    const [ready, setReady] = useState(false);
     const requestId = useRef(0);
+    const statusRef = useRef(status);
+    statusRef.current = status;
 
     const refresh = useCallback(async (force = true) => {
         const id = ++requestId.current;
-        const next = await qqAccount.getStatus(force);
-        if (id === requestId.current) setStatus(next);
-        return next;
+        try {
+            const next = await qqAccount.getStatus(force);
+            if (id !== requestId.current) return statusRef.current;
+            setStatus(next);
+            setReady(true);
+            return next;
+        } catch {
+            if (id === requestId.current) setReady(true);
+            return statusRef.current;
+        }
     }, []);
 
     useEffect(() => {
         const unsub = qqAccount.onStatusChanged((newStatus) => {
             requestId.current++;
             setStatus(newStatus);
+            setReady(true);
         });
         void refresh(false);
 
@@ -87,5 +98,5 @@ export function useQqAccountStatus() {
         };
     }, [refresh]);
 
-    return { status, refresh };
+    return { status, refresh, ready };
 }

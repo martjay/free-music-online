@@ -105,7 +105,7 @@ function toPlaylistGridItem(item: {
 
 export default function QqMusicPage() {
     const { t } = useTranslation();
-    const { status: accountStatus, refresh } = useQqAccountStatus();
+    const { status: accountStatus, refresh, ready: accountReady } = useQqAccountStatus();
     const userId = accountStatus.profile?.userId ?? '';
 
     const [activeTab, setActiveTab] = useState<QqTab>('likes');
@@ -827,7 +827,7 @@ export default function QqMusicPage() {
     return (
         <div className="p-qq-music">
             <div className="p-qq-music__header">
-                {accountStatus.connected && accountStatus.profile ? (
+                {!accountReady ? null : accountStatus.connected && accountStatus.profile ? (
                     <>
                         <div className="p-qq-music__user">
                             <div className="p-qq-music__avatar">
@@ -908,7 +908,9 @@ export default function QqMusicPage() {
                 )}
             </div>
 
-            {!isLoggingOut && !accountStatus.connected ? (
+            {!accountReady ? (
+                <StatusPlaceholder status={RequestStatus.Pending} />
+            ) : !isLoggingOut && !accountStatus.connected ? (
                 <div className="p-qq-music__empty-card">
                     <Music2 size={48} strokeWidth={1.5} color="var(--color-text-secondary)" />
                     <p>{t('qq.empty_guide')}</p>
@@ -1054,6 +1056,7 @@ export default function QqMusicPage() {
                                     status={likesDetail.status}
                                     onRetry={() => void loadLikes(userId, 'replace')}
                                     emptyTitle={t('qq.likes_empty')}
+                                    compact
                                     playQueue={deferredSearch.trim() ? filteredSongs : currentSongs}
                                     onRowContextMenu={handleRowContextMenu}
                                     footer={

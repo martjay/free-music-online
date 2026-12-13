@@ -32,6 +32,8 @@ export interface AccountSheetViewProps {
     status: RequestStatus;
     onRetry?: () => void;
     emptyTitle?: string;
+    /** 我喜欢：不显示大封面，标题和曲目数放在同一行 */
+    compact?: boolean;
     playQueue: readonly IMusic.IMusicItem[];
     onRowContextMenu: (detail: RowInteractionDetail, event: MouseEvent) => void;
     footer?: ReactNode;
@@ -54,6 +56,7 @@ export function AccountSheetView({
     status,
     onRetry,
     emptyTitle,
+    compact = false,
     playQueue,
     onRowContextMenu,
     footer,
@@ -110,7 +113,18 @@ export function AccountSheetView({
                     </Button>
                 </div>
             ) : null}
-            <MusicSheetHeader musicSheet={sheet} />
+            {compact ? (
+                <div className="account-sheet__compact">
+                    <h2 className="account-sheet__compact-title">{sheet.title}</h2>
+                    {sheet.worksNum != null ? (
+                        <span className="account-sheet__compact-count">
+                            {t('media.works_count', { count: sheet.worksNum })}
+                        </span>
+                    ) : null}
+                </div>
+            ) : (
+                <MusicSheetHeader musicSheet={sheet} />
+            )}
             <div className="account-sheet__toolbar">
                 <SongToolbar
                     searchPlaceholder={t('playlist.sheet_search_placeholder')}

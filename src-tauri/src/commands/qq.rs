@@ -1773,6 +1773,15 @@ pub async fn qq_session(
         let (generation, cached) = state.session_snapshot()?;
         let candidates = read_auth_candidates(&app).await?;
         let Some(index) = preferred_auth_index(&candidates, cached.as_ref(), state.salt()) else {
+            // Cookie 存储偶发读空时，保留已验证的登录资料，避免页面跳回未登录。
+            if candidates.is_empty() && !force.unwrap_or(false) {
+                if let Some(cached) = cached
+                    .as_ref()
+                    .filter(|cached| cached.verified && !cached.profile.nickname.is_empty())
+                {
+                    return Ok(Some(cached.profile.clone()));
+                }
+            }
             state.invalidate_cached(generation);
             return Ok(None);
         };
