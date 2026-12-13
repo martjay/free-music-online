@@ -32,6 +32,18 @@ class NeteaseAccountRenderer {
         return bridge.openLogin();
     }
 
+    public async startQrLogin(): Promise<{ key: string; size: number; modules: string }> {
+        const bridge = neteaseBridge();
+        if (!bridge) throw new Error('netease bridge missing');
+        return bridge.startQrLogin();
+    }
+
+    public async pollQrLogin(key: string): Promise<number> {
+        const bridge = neteaseBridge();
+        if (!bridge) return 800;
+        return bridge.pollQrLogin(key);
+    }
+
     public async logout(): Promise<boolean> {
         const bridge = neteaseBridge();
         if (!bridge) return false;

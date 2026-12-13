@@ -213,7 +213,7 @@
         "volume": "音量",
         "speed_title": "倍速 {{speed}}",
         "speed": "播放倍速",
-        "repeat_queue": "顺序播放",
+        "repeat_queue": "列表循环",
         "repeat_shuffle": "随机播放",
         "repeat_loop": "单曲循环",
         "expand_main_window": "展开主窗口",
@@ -844,6 +844,12 @@
         "radar_fallback_title": "私人推荐（每日推荐）",
         "radar_fallback_desc": "未找到独立雷达歌单，已为你展示个性化每日推荐歌曲",
         "login_failed": "打开网易云登录失败，请稍后重试",
+        "qr_start": "扫码登录",
+        "qr_guide": "用网易云音乐 App 扫描二维码，登录后即可收听私人雷达和每日推荐",
+        "qr_hint": "打开网易云音乐 App，扫描二维码登录",
+        "qr_scanned": "已扫码，请在手机上确认登录",
+        "qr_expired": "二维码已过期，请刷新后再扫",
+        "qr_refresh": "刷新二维码",
         "logout_failed": "退出网易云登录失败，请稍后重试"
     },
     "catalog": {

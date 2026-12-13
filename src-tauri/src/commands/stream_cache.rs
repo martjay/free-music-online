@@ -76,6 +76,51 @@ pub fn init(app: &AppHandle) {
     });
 }
 
+/// 播放缓存占用的字节。正在写的临时文件也算进去，设置页才能看到正在缓冲的歌。
+pub fn playback_cache_bytes() -> u64 {
+    let Some(state) = STATE.get() else {
+        return 0;
+    };
+    directory_bytes(&state.root)
+}
+
+/// 删掉播放缓存文件，并停掉还在往这些文件里写的下载。
+pub fn clear_playback_cache() {
+    if let Some(map) = LIVE.get() {
+        let downloads = map
+            .lock()
+            .map(|mut guard| guard.drain().map(|(_, download)| download).collect::<Vec<_>>())
+            .unwrap_or_default();
+        for download in downloads {
+            download.mark_failed();
+        }
+    }
+    let Some(state) = STATE.get() else {
+        return;
+    };
+    if let Ok(entries) = fs::read_dir(&state.root) {
+        for entry in entries.flatten() {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn directory_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_file() {
+            total += meta.len();
+        }
+    }
+    total
+}
+
 /// 删除过期与超量的缓存，`.part` 残留一律清掉。
 fn prune(root: &Path) {
     let Ok(entries) = fs::read_dir(root) else {

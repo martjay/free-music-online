@@ -7,6 +7,10 @@ import {
 } from '@common/radioBrowser';
 
 const DISCOVERY_BASE = 'https://all.api.radio-browser.info';
+const FALLBACK_SERVERS = [
+    'https://de1.api.radio-browser.info',
+    'https://fi1.api.radio-browser.info',
+];
 const CACHE_KEY = 'radioBrowser.lastServer';
 const CACHE_TTL = 24 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT = 15_000;
@@ -215,6 +219,7 @@ async function requestFromBase<T>(baseUrl: string, path: string): Promise<T> {
                 url,
                 options: {
                     method: 'GET',
+                    timeoutMs: 12_000,
                     proxy: getRadioProxySpec(),
                     headers: {
                         Accept: 'application/json',
@@ -276,11 +281,11 @@ async function discoverServers(): Promise<string[]> {
 async function getServerCandidates(): Promise<string[]> {
     const cachedCandidates = [preferredBaseUrl, getCachedServer()].filter(Boolean) as string[];
     if (cachedCandidates.length > 0) {
-        return Array.from(new Set([...cachedCandidates, DISCOVERY_BASE]));
+        return Array.from(new Set([...cachedCandidates, ...FALLBACK_SERVERS, DISCOVERY_BASE]));
     }
 
     const discovered = await discoverServers();
-    return Array.from(new Set([...discovered, DISCOVERY_BASE]));
+    return Array.from(new Set([...discovered, ...FALLBACK_SERVERS, DISCOVERY_BASE]));
 }
 
 async function requestJson<T>(path: string): Promise<T> {
@@ -463,7 +468,7 @@ export async function getExploreStations(
     filters: IRadioStationFilters,
     requestedLimit = MAX_EXPLORE_STATIONS,
 ): Promise<IRadioExploreResult> {
-    const limit = Math.max(200, Math.min(MAX_EXPLORE_STATIONS, Math.round(requestedLimit)));
+    const limit = Math.max(40, Math.min(MAX_EXPLORE_STATIONS, Math.round(requestedLimit)));
     const cacheKey = explorationCacheKey(filters, limit);
     const cached = exploreCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {

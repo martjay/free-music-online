@@ -114,6 +114,27 @@ export function registerNeteaseAccountBridge(): void {
             return loginTask;
         },
 
+        startQrLogin: async () => {
+            const key = await core.createQrLogin();
+            const text = `https://music.163.com/login?codekey=${encodeURIComponent(key)}`;
+            const qr = await tauriInvoke<{ size: number; modules: string }>('netease_login_qr', {
+                text,
+            });
+            return { key, size: qr.size, modules: qr.modules };
+        },
+
+        pollQrLogin: async (key: string) => {
+            const result = await core.pollQrLogin(key);
+            if (result.cookie) {
+                await tauriInvoke('netease_store_login', { cookie: result.cookie });
+            }
+            if (result.code === 803) {
+                const profile = await core.getProfile(true);
+                if (profile?.userId) emit({ connected: true, profile });
+            }
+            return result.code;
+        },
+
         logout: async () => {
             core.clearCache();
             await tauriInvoke('netease_logout');

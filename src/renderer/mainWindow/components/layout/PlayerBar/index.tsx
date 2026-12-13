@@ -252,7 +252,7 @@ export default function PlayerBar() {
                     </button>
                     {!isLive && (
                         <button
-                            className="l-player-bar__ctrl-btn"
+                            className="l-player-bar__ctrl-btn l-player-bar__repeat"
                             type="button"
                             title={t(repeatTipKey)}
                             onClick={() => trackPlayer.toggleRepeatMode()}

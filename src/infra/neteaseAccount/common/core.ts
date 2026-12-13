@@ -352,6 +352,21 @@ export function createNeteaseCore(transport: INeteaseTransport) {
         lastProfileFetchTime = 0;
     }
 
+    async function createQrLogin(): Promise<string> {
+        const result = await weapi<{ unikey?: string }>('/weapi/login/qrcode/unikey', { type: 1 });
+        const key = result.unikey?.trim() ?? '';
+        if (!key) throw new Error('qr key missing');
+        return key;
+    }
+
+    async function pollQrLogin(key: string): Promise<{ code: number; cookie?: string }> {
+        const result = await weapi<{ code?: number; cookie?: string }>(
+            '/weapi/login/qrcode/client/login',
+            { key, type: 1 },
+        );
+        return { code: result.code ?? 0, cookie: result.cookie };
+    }
+
     return {
         getProfile,
         getDailyRecommendSongs,
@@ -360,6 +375,8 @@ export function createNeteaseCore(transport: INeteaseTransport) {
         getMusicUrl,
         getLyric,
         clearCache,
+        createQrLogin,
+        pollQrLogin,
     };
 }
 

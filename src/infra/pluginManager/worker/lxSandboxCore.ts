@@ -454,26 +454,30 @@ function getMiguToneFlag(quality: IMusic.IQualityKey): string {
     return 'PQ';
 }
 
+/** 网易云公开外链。非会员听会员曲时这里经常是试听或空文件，只能在插件脚本都没给地址时再用。 */
+function wyPublicOuterSource(
+    musicInfo: Record<string, any>,
+    quality: IMusic.IQualityKey,
+): IPlugin.IMediaSourceResult | null {
+    const songId = musicInfo.songmid ?? musicInfo.id ?? musicInfo.songId;
+    if (!songId) return null;
+    return {
+        url: `https://music.163.com/song/media/outer/url?id=${encodeURIComponent(String(songId))}.mp3`,
+        headers: {
+            Referer: 'https://music.163.com/',
+            'User-Agent': BROWSER_USER_AGENT,
+        },
+        quality,
+    };
+}
+
 async function getOfficialLxMediaSource(
     sourceKey: string,
     musicInfo: Record<string, any>,
     quality: IMusic.IQualityKey,
 ): Promise<IPlugin.IMediaSourceResult | null> {
-    if (sourceKey === 'wy') {
-        const songId = musicInfo.songmid ?? musicInfo.id ?? musicInfo.songId;
-        if (!songId) return null;
-
-        return {
-            url: `https://music.163.com/song/media/outer/url?id=${encodeURIComponent(
-                String(songId),
-            )}.mp3`,
-            headers: {
-                Referer: 'https://music.163.com/',
-                'User-Agent': BROWSER_USER_AGENT,
-            },
-            quality,
-        };
-    }
+    // 网易云不走这里。公开外链会挡住插件脚本，会员曲就永远拿不到完整地址。
+    if (sourceKey === 'wy') return null;
 
     if (sourceKey === 'mg') {
         const contentId =
@@ -565,6 +569,22 @@ function normalizeLxMusicUrl(url: string, sourceKey: string): string {
     }
 
     return url;
+}
+
+/** 平台名和译名放在一起，换源时「黄丽玲」才能对上「A-Lin」。 */
+function joinDistinctNames(...values: unknown[]): string {
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const value of values) {
+        for (const part of cleanSearchText(value).split(/[/、,，;；&＆]/)) {
+            const name = part.trim();
+            const key = name.toLowerCase();
+            if (!key || seen.has(key)) continue;
+            seen.add(key);
+            names.push(name);
+        }
+    }
+    return names.join(' / ');
 }
 
 function normalizeArtistNames(value: unknown): string {
@@ -944,7 +964,10 @@ function mapKuwoSongInfo(item: any, platform: string): IMusic.IMusicItem {
         id: rid,
         platform,
         title: cleanSearchText(item.SONGNAME ?? item.NAME ?? item.name),
-        artist: cleanSearchText(item.ARTIST ?? item.FARTIST ?? item.artist),
+        artist: joinDistinctNames(
+            item.ARTIST ?? item.FARTIST ?? item.artist,
+            String(item.AARTIST ?? '').replace(/###/g, '/'),
+        ),
         artistId: firstId(item.ARTISTID, item.artistid, item.artistId),
         album: cleanSearchText(item.ALBUM ?? item.album),
         albumId: firstId(item.ALBUMID, item.albumid, item.albumId),
@@ -4634,6 +4657,7 @@ export async function executeLxPluginCode(
                             };
                         }
                     }
+                    if (sourceKey === 'wy') return wyPublicOuterSource(musicInfo, quality);
                     return null;
                 },
                 _path: pluginPath,

@@ -100,6 +100,12 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
     private lastPositionPostedAt = 0;
     /** 连续几次自己恢复仍被立刻停掉，就交给用户点播放。 */
     private unexpectedPauseBurst = 0;
+    /** 这一首已经按自然结束处理过，避免 ended 和进度同时触发切歌。 */
+    private endedSourceId = -1;
+    /** 只有 play() 之后才承认结束，避免换地址时旧的 ended 把新歌立刻切走。 */
+    private armedSourceId = -1;
+    /** 刚开始播的一瞬间，元素可能还留着上一首的结束状态。 */
+    private ignoreEndUntil = 0;
 
     get playerState(): PlayerState {
         return this._playerState;
@@ -202,6 +208,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.destroyHls();
         this.revokeBlobUrl();
         this._sourceId++;
+        this.armedSourceId = -1;
         this.audio.src = '';
         this.audio.removeAttribute('src');
         this.audio.volume = this.intendedVolume;
@@ -213,6 +220,7 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.destroyHls();
         this.revokeBlobUrl();
         this.pendingHlsPlay = false;
+        this.armedSourceId = -1;
         const sourceId = ++this._sourceId;
 
         // 从 URL 的 userinfo 部分提取 Basic Auth（如 http://user:pass@host/...）
@@ -295,6 +303,15 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         this.holdPause = false;
         this.retainStateOnPause = false;
         this.unexpectedPauseBurst = 0;
+        this.armedSourceId = this._sourceId;
+        this.ignoreEndUntil = Date.now() + 400;
+        if (this.audio.ended) {
+            try {
+                this.audio.currentTime = 0;
+            } catch {
+                /* 有的系统要等新的地址装上才能把结束状态清掉 */
+            }
+        }
         const generation = ++this.playGeneration;
         const parked = this.parkedTime;
         this.parkedTime = null;
@@ -496,7 +513,15 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
                 this.audio.error == null &&
                 this.hasSource
             ) {
+                if (this.atNaturalEnd()) {
+                    this.finishNaturally();
+                    return;
+                }
                 this.recoverUnexpectedPause();
+                return;
+            }
+            if (!this.holdPause && this.audio.ended) {
+                this.finishNaturally();
                 return;
             }
             this.setPlayerState(PlayerState.Paused);
@@ -527,11 +552,11 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
             const currentTime = this.audio.currentTime;
             this.emit('timeUpdate', { currentTime, duration });
             this.postMediaPosition(currentTime, duration);
+            this.finishNaturally();
         };
 
         this.audio.onended = () => {
-            this.setPlayerState(PlayerState.Paused);
-            this.emit('ended');
+            this.finishNaturally();
         };
 
         this.audio.onvolumechange = () => {
@@ -551,13 +576,31 @@ class WebAudioController extends EventEmitter<IAudioControllerEvents> implements
         };
     }
 
+    /** 播放到结尾。安卓经常不发 ended，进度走到时长末尾也要切到下一首。 */
+    private atNaturalEnd(): boolean {
+        const duration = this.audio.duration;
+        if (!Number.isFinite(duration) || duration < 1) return false;
+        return this.audio.currentTime >= duration - 0.8;
+    }
+
+    private finishNaturally(): void {
+        if (this.holdPause || !this.hasSource || Date.now() < this.ignoreEndUntil) return;
+        if (this.armedSourceId !== this._sourceId || this.endedSourceId === this._sourceId) return;
+        if (!this.audio.ended && !this.atNaturalEnd()) return;
+        this.endedSourceId = this._sourceId;
+        this.setPlayerState(PlayerState.Paused);
+        this.emit('ended');
+    }
+
     /** 元素自己停了，而且用户没有点暂停。试着把声音拉回来。 */
     private recoverUnexpectedPause(): void {
         if (this.holdPause || this.retainStateOnPause || !this.hasSource) return;
         if (this.audio.ended || this.audio.error) return;
         if (!this.audio.paused) return;
-        const duration = this.knownDuration();
-        if (duration != null && this.audio.currentTime >= duration - 0.4) return;
+        if (this.atNaturalEnd()) {
+            this.finishNaturally();
+            return;
+        }
         if (this.unexpectedPauseBurst >= 3) {
             this.setPlayerState(PlayerState.Paused);
             setMediaSessionPlaybackState('paused');

@@ -133,6 +133,8 @@ pub fn run() {
             netease_login_open,
             netease_login_wait,
             netease_login_close,
+            netease_login_qr,
+            netease_store_login,
             netease_session,
             netease_request,
             netease_logout,

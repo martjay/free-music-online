@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RequestStatus } from '@common/constant';
+import { isMobileApp } from '@common/runtimePlatform';
 import type { IRadioBrowserMusicItem } from '@common/radioBrowser';
 import {
     getExploreStations,
@@ -28,7 +29,11 @@ export function useRadioExplorer(filters: IRadioStationFilters) {
         const generation = forceGeneration ?? ++generationRef.current;
         setStatus(RequestStatus.Pending);
         try {
-            const targetCount = window.innerWidth < 1100 || window.innerHeight < 680 ? 800 : 1200;
+            const targetCount = isMobileApp()
+                ? 80
+                : window.innerWidth < 1100 || window.innerHeight < 680
+                  ? 800
+                  : 1200;
             const result = await getExploreStations(filtersRef.current, targetCount);
             if (generation !== generationRef.current) return;
             setStations(result.data);

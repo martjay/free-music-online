@@ -10,6 +10,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { Radio, Sparkles, Waves, User, RotateCw, LogOut, LogIn, FolderPlus } from 'lucide-react';
 import { RequestStatus } from '@common/constant';
+import { isMobileApp } from '@common/runtimePlatform';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
 import neteaseAccount, { useNeteaseAccountStatus } from '@infra/neteaseAccount/renderer';
 import { TabBar, type TabItem } from '../../components/ui/TabBar';
@@ -25,6 +26,22 @@ import { showToast } from '../../components/ui/Toast';
 import './index.scss';
 
 type TabKey = 'radar' | 'daily' | 'fm';
+type QrPhase = 'waiting' | 'scanned' | 'expired';
+
+function LoginQr({ size, modules }: { size: number; modules: string }) {
+    const cells = Array.from({ length: size * size }, (_, index) => modules[index] === '1');
+    return (
+        <div
+            className="p-netease-recommend__qr"
+            style={{ gridTemplateColumns: `repeat(${size}, 1fr)` }}
+            aria-hidden="true"
+        >
+            {cells.map((dark, index) => (
+                <span key={index} className={dark ? 'is-dark' : undefined} />
+            ))}
+        </div>
+    );
+}
 
 interface RadarMeta {
     title?: string;
@@ -45,6 +62,13 @@ export default function NeteaseRecommendPage() {
     const [searchValue, setSearchValue] = useState('');
     const deferredSearch = useDeferredValue(searchValue);
     const [isLoggingIn, setIsLoggingIn] = useState(false);
+    const [qrLogin, setQrLogin] = useState<{
+        key: string;
+        size: number;
+        modules: string;
+        phase: QrPhase;
+    } | null>(null);
+    const mobile = isMobileApp();
     // 请求序号：快速切 Tab 时丢弃过期请求的结果，避免旧请求覆盖新状态
     const requestSeqRef = useRef(0);
 
@@ -135,6 +159,11 @@ export default function NeteaseRecommendPage() {
         if (isLoggingIn) return;
         setIsLoggingIn(true);
         try {
+            if (isMobileApp()) {
+                const next = await neteaseAccount.startQrLogin();
+                setQrLogin({ ...next, phase: 'waiting' });
+                return;
+            }
             await neteaseAccount.openLogin();
         } catch {
             showToast(t('netease.login_failed'), { type: 'warn' });
@@ -142,6 +171,38 @@ export default function NeteaseRecommendPage() {
             setIsLoggingIn(false);
         }
     }, [isLoggingIn, t]);
+
+    useEffect(() => {
+        if (!qrLogin || qrLogin.phase === 'expired') return;
+        let stopped = false;
+        const timer = window.setInterval(() => {
+            void neteaseAccount
+                .pollQrLogin(qrLogin.key)
+                .then((code) => {
+                    if (stopped) return;
+                    if (code === 802) {
+                        setQrLogin((current) =>
+                            current && current.key === qrLogin.key
+                                ? { ...current, phase: 'scanned' }
+                                : current,
+                        );
+                    } else if (code === 803) {
+                        setQrLogin(null);
+                    } else if (code === 800) {
+                        setQrLogin((current) =>
+                            current && current.key === qrLogin.key
+                                ? { ...current, phase: 'expired' }
+                                : current,
+                        );
+                    }
+                })
+                .catch(() => {});
+        }, 2000);
+        return () => {
+            stopped = true;
+            window.clearInterval(timer);
+        };
+    }, [qrLogin]);
 
     const handleLogout = useCallback(async () => {
         try {
@@ -269,17 +330,45 @@ export default function NeteaseRecommendPage() {
             {/* Content when not logged in */}
             {!accountStatus.connected ? (
                 <div className="p-netease-recommend__empty-card">
-                    <Radio size={48} strokeWidth={1.5} color="var(--color-text-secondary)" />
-                    <p>{t('netease.empty_guide')}</p>
-                    <Button
-                        variant="primary"
-                        size="md"
-                        icon={<LogIn size={16} />}
-                        loading={isLoggingIn}
-                        onClick={() => void handleLogin()}
-                    >
-                        {t('netease.login_btn')}
-                    </Button>
+                    {qrLogin ? (
+                        <>
+                            <LoginQr size={qrLogin.size} modules={qrLogin.modules} />
+                            <p>
+                                {qrLogin.phase === 'scanned'
+                                    ? t('netease.qr_scanned')
+                                    : qrLogin.phase === 'expired'
+                                      ? t('netease.qr_expired')
+                                      : t('netease.qr_hint')}
+                            </p>
+                            <Button
+                                variant="primary"
+                                size="md"
+                                icon={<RotateCw size={16} />}
+                                loading={isLoggingIn}
+                                onClick={() => void handleLogin()}
+                            >
+                                {t('netease.qr_refresh')}
+                            </Button>
+                        </>
+                    ) : (
+                        <>
+                            <Radio
+                                size={48}
+                                strokeWidth={1.5}
+                                color="var(--color-text-secondary)"
+                            />
+                            <p>{mobile ? t('netease.qr_guide') : t('netease.empty_guide')}</p>
+                            <Button
+                                variant="primary"
+                                size="md"
+                                icon={<LogIn size={16} />}
+                                loading={isLoggingIn}
+                                onClick={() => void handleLogin()}
+                            >
+                                {t(mobile ? 'netease.qr_start' : 'netease.login_btn')}
+                            </Button>
+                        </>
+                    )}
                 </div>
             ) : (
                 <>

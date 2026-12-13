@@ -1,6 +1,7 @@
 import { type HTMLAttributes, type ReactNode, useCallback, useState, useEffect } from 'react';
 import { cn } from '@common/cn';
 import defaultCover from '@assets/imgs/album-cover.jpg';
+import requestForwarder from '@infra/requestForwarder/renderer';
 import './index.scss';
 
 export type ArtworkSize = 'sm' | 'md' | 'lg' | 'xl' | 'auto';
@@ -18,6 +19,15 @@ export interface ArtworkProps extends HTMLAttributes<HTMLDivElement> {
     fallback?: ReactNode;
     /** 悬浮覆盖层（如播放按钮） */
     overlay?: ReactNode;
+}
+
+function refererHeaders(url: string): Record<string, string> | undefined {
+    try {
+        const parsed = new URL(url);
+        return { Referer: `${parsed.origin}/` };
+    } catch {
+        return undefined;
+    }
 }
 
 const ARTWORK_SIZES: Record<ArtworkSize, number> = {
@@ -47,20 +57,34 @@ export function Artwork({
 }: ArtworkProps) {
     const dimension = ARTWORK_SIZES[size] || '100%';
     const [imgError, setImgError] = useState(false);
+    const [useProxy, setUseProxy] = useState(false);
 
     // src 变更时重置错误状态
     useEffect(() => {
         setImgError(false);
+        setUseProxy(false);
     }, [src]);
 
     const handleImgError = useCallback(() => {
+        if (!useProxy && src && requestForwarder.isProxyRequired(src)) {
+            const proxied = requestForwarder.buildProxyUrl(src, refererHeaders(src));
+            if (proxied !== src) {
+                setUseProxy(true);
+                return;
+            }
+        }
         setImgError(true);
-    }, []);
+    }, [src, useProxy]);
 
     const classNames = cn('artwork', `artwork--${rounded}`, className);
 
     // 实际显示的图片源：原始 src 加载失败时回退到默认封面
-    const displaySrc = src && !imgError ? src : undefined;
+    const displaySrc =
+        src && !imgError
+            ? useProxy
+                ? requestForwarder.buildProxyUrl(src, refererHeaders(src))
+                : src
+            : undefined;
 
     return (
         <div
@@ -74,6 +98,7 @@ export function Artwork({
                     src={displaySrc}
                     alt={alt}
                     loading="lazy"
+                    referrerPolicy="no-referrer"
                     draggable={false}
                     onError={handleImgError}
                 />

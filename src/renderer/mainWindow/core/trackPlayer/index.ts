@@ -18,7 +18,8 @@ import {
 } from '@common/radioBrowser';
 import musicSheet from '@infra/musicSheet/renderer';
 import pluginManager from '@infra/pluginManager/renderer';
-import { shortPlatformName } from '@infra/pluginManager/common/pluginIdentity';
+import { catalogSourceOf } from '@common/musicCatalog';
+import { pluginPlatformLabel, shortPlatformName } from '@infra/pluginManager/common/pluginIdentity';
 import {
     getPluginPlaybackLatency,
     getPluginPlaybackThroughput,
@@ -267,6 +268,8 @@ class TrackPlayer {
     private static readonly MAX_STALL_RELOADS = 3;
     private static readonly SOURCE_UNHEALTHY_MS = 8 * 60 * 1000;
     private static readonly SOURCE_RESOLVE_TIMEOUT_MS = 5000;
+    /** 官方账号查询失败后还要等插件取会员曲地址，不能和换源搜索共用 5 秒。 */
+    private static readonly DIRECT_SOURCE_TIMEOUT_MS = 12000;
     private static readonly PLAYBACK_START_TIMEOUT_MS = 12_000;
     private wakeLock: WakeLockSentinel | null = null;
 
@@ -563,6 +566,14 @@ class TrackPlayer {
             let fallbackFrom: string | undefined;
             let notifyFallback = false;
             if (!result && !isLive) {
+                const preferredPlugin = this.configuredPlaybackPlugin();
+                if (preferredPlugin) {
+                    store.set(playbackSourceAtom, {
+                        platform: pluginPlatformLabel(preferredPlugin),
+                        pluginHash: preferredPlugin.hash,
+                        fallback: false,
+                    });
+                }
                 const resolved = await this.resolvePlayableSource(musicItem, quality, attempt);
                 if (!this.isCurrentMusic(targetSlim) || attempt !== this.playbackAttempt) return;
                 if (resolved) {
@@ -802,7 +813,7 @@ class TrackPlayer {
         store.set(playerStateAtom, PlayerState.Buffering);
         if (plugin) {
             store.set(playbackSourceAtom, {
-                platform: plugin.platform,
+                platform: pluginPlatformLabel(plugin),
                 pluginHash: plugin.hash,
                 fallback: false,
             });
@@ -1672,7 +1683,7 @@ class TrackPlayer {
         if (selectedOther && plugin) {
             const hit = await this.withTimeout(
                 this.resolvePluginSource(musicItem, plugin),
-                TrackPlayer.SOURCE_RESOLVE_TIMEOUT_MS,
+                TrackPlayer.DIRECT_SOURCE_TIMEOUT_MS,
             );
             if (attempt !== this.playbackAttempt) return null;
             if (hit?.result?.url) {
@@ -1686,7 +1697,7 @@ class TrackPlayer {
         if (!selectionIsOriginal && !this.canTryOriginal(identity)) return null;
         const direct = await this.withTimeout(
             this.resolveMediaSource(musicItem, quality),
-            TrackPlayer.SOURCE_RESOLVE_TIMEOUT_MS,
+            TrackPlayer.DIRECT_SOURCE_TIMEOUT_MS,
         );
         if (attempt !== this.playbackAttempt) return null;
         if (direct?.url) return { result: direct, musicItem, notify: false };
@@ -1710,11 +1721,24 @@ class TrackPlayer {
         return plugin;
     }
 
+    /** 歌曲本来就是这个音源的曲目时，直接用编号取地址，不再按歌名重搜。 */
+    private songBelongsToPlugin(
+        musicItem: IMusic.IMusicItem,
+        plugin: IPlugin.IPluginDelegate,
+    ): boolean {
+        if (musicItem.platform === plugin.platform) return true;
+        const source = plugin.sourceKey;
+        if (!source) return false;
+        return musicItem.platform === source || catalogSourceOf(musicItem.platform) === source;
+    }
+
     private async resolvePluginSource(
         sourceMusic: IMusic.IMusicItem,
         plugin: IPlugin.IPluginDelegate,
     ): Promise<IAlternativeSourceHit | null> {
-        const candidateMusic = await this.resolveAlternativeMusicItem(sourceMusic, plugin);
+        const candidateMusic = this.songBelongsToPlugin(sourceMusic, plugin)
+            ? { ...sourceMusic, platform: plugin.platform }
+            : await this.resolveAlternativeMusicItem(sourceMusic, plugin);
         if (!candidateMusic) return null;
         const quality = this.configuredQuality();
         const result = await pluginManager.adapters.getMediaSource({
@@ -2032,7 +2056,9 @@ class TrackPlayer {
         toastKey = 'playback.source_fallback_toast',
     ): void {
         const playingPlugin = pluginManager.getPluginByHash(this.activeSourceHash);
-        const platformLabel = playingPlugin?.platform || shortPlatformName(platform) || platform;
+        const platformLabel = playingPlugin
+            ? pluginPlatformLabel(playingPlugin)
+            : shortPlatformName(platform) || platform;
         const originalPlugin = originalPlatform
             ? pluginManager.getPluginByPlatform(originalPlatform)
             : undefined;
@@ -2202,9 +2228,10 @@ class TrackPlayer {
 
         if (musicItem.platform === 'wy') {
             try {
-                const neteaseSource = await neteaseAccount.getMusicUrl(
-                    String(musicItem.id),
-                    quality,
+                // 非会员的会员曲这里会空返回。限时，避免把后面插件取地址的时间吃掉。
+                const neteaseSource = await this.withTimeout(
+                    neteaseAccount.getMusicUrl(String(musicItem.id), quality),
+                    2500,
                 );
                 if (neteaseSource?.url) {
                     return {

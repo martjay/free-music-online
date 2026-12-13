@@ -1,6 +1,6 @@
 [package]
 name = "anhe-player"
-version = "1.0.88"
+version = "1.0.89"
 description = "AnhePlayer Tauri v2 Core"
 authors = ["raclen"]
 edition = "2021"
@@ -25,6 +25,7 @@ env_logger = "0.11"
 open = "5.1"
 tiny_http = "0.12"
 lofty = "0.25"
+qrcode = "0.14"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

@@ -1462,6 +1462,10 @@
         z-index: 1;
     }
 
+    .p-radio-explorer__tuning {
+        display: none;
+    }
+
     .p-radio-explorer__mobile-list {
         display: flex;
         flex-direction: column;

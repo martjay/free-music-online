@@ -146,7 +146,7 @@
         "volume": "音量",
         "speed_title": "倍速 {{speed}}",
         "speed": "播放倍速",
-        "repeat_queue": "順序播放",
+        "repeat_queue": "列表循環",
         "repeat_shuffle": "隨機播放",
         "repeat_loop": "單曲循環",
         "expand_main_window": "展開主視窗",
@@ -766,6 +766,12 @@
         "radar_fallback_title": "私人推薦（每日推薦）",
         "radar_fallback_desc": "未找到獨立雷達歌單，已為你展示個人化每日推薦歌曲",
         "login_failed": "開啟網易雲登入失敗，請稍後重試",
+        "qr_start": "掃碼登入",
+        "qr_guide": "用網易雲音樂 App 掃描二維碼，登入後即可收聽私人雷達和每日推薦",
+        "qr_hint": "打開網易雲音樂 App，掃描二維碼登入",
+        "qr_scanned": "已掃碼，請在手機上確認登入",
+        "qr_expired": "二維碼已過期，請刷新後再掃",
+        "qr_refresh": "刷新二維碼",
         "logout_failed": "登出網易雲失敗，請稍後重試"
     },
     "catalog": {

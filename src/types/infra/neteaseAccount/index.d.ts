@@ -39,6 +39,10 @@ export interface INeteaseRadarResult {
 export interface INeteaseAccountBridge {
     getStatus(force?: boolean): Promise<INeteaseAccountStatus>;
     openLogin(): Promise<'connected' | 'cancelled'>;
+    /** 安卓扫码登录。返回二维码矩阵，1 为深色模块。 */
+    startQrLogin(): Promise<{ key: string; size: number; modules: string }>;
+    /** 轮询扫码状态：800 过期，801 等待，802 已扫码，803 成功。 */
+    pollQrLogin(key: string): Promise<number>;
     logout(): Promise<boolean>;
     getDailyRecommendSongs(): Promise<IMusic.IMusicItem[]>;
     getPrivateFmSongs(): Promise<IMusic.IMusicItem[]>;

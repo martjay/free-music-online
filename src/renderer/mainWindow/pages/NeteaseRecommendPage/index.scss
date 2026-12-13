@@ -192,4 +192,75 @@
             line-height: 1.6;
         }
     }
+
+    &__qr {
+        display: grid;
+        width: 196px;
+        height: 196px;
+        padding: 8px;
+        background: #fff;
+        border-radius: 8px;
+
+        span {
+            background: transparent;
+
+            &.is-on,
+            &.is-dark {
+                background: #111;
+            }
+        }
+    }
+}
+
+html.is-mobile-app .p-netease-recommend {
+    .p-netease-recommend__header {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 12px;
+        padding: 16px;
+    }
+
+    .p-netease-recommend__unlogged,
+    .p-netease-recommend__unlogged-left,
+    .p-netease-recommend__user,
+    .p-netease-recommend__actions,
+    .p-netease-recommend__user-name-row {
+        flex-wrap: wrap;
+    }
+
+    .p-netease-recommend__unlogged {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 12px;
+    }
+
+    .p-netease-recommend__unlogged-text,
+    .p-netease-recommend__user-info {
+        min-width: 0;
+        flex: 1;
+    }
+
+    .p-netease-recommend__actions {
+        justify-content: flex-start;
+    }
+
+    .p-netease-recommend__meta-banner {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 6px;
+    }
+
+    .song-toolbar {
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .song-toolbar__left {
+        flex-wrap: wrap;
+    }
+
+    .song-toolbar__right,
+    .song-toolbar__search {
+        width: 100%;
+    }
 }

@@ -146,7 +146,7 @@
         "volume": "Volume",
         "speed_title": "Speed {{speed}}",
         "speed": "Playback Speed",
-        "repeat_queue": "Sequential",
+        "repeat_queue": "Loop playlist",
         "repeat_shuffle": "Shuffle",
         "repeat_loop": "Loop One",
         "expand_main_window": "Expand Main Window",
@@ -769,6 +769,12 @@
         "radar_fallback_title": "Personal Picks (Daily Recommend)",
         "radar_fallback_desc": "No Private Radar playlist found, showing your personalized daily recommendations instead",
         "login_failed": "Failed to open NetEase login, please try again later",
+        "qr_start": "Scan to log in",
+        "qr_guide": "Scan the QR code with the NetEase Cloud Music app to open your private radar and daily recommendations",
+        "qr_hint": "Open the NetEase Cloud Music app and scan this code",
+        "qr_scanned": "Scanned. Confirm the login on your phone",
+        "qr_expired": "This code expired. Refresh it and scan again",
+        "qr_refresh": "Refresh code",
         "logout_failed": "Failed to log out of NetEase, please try again later"
     },
     "catalog": {

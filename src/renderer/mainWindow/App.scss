@@ -226,7 +226,7 @@ html.is-mobile-app {
     .l-player-bar__center
         .l-player-bar__ctrl-btn:not(.l-player-bar__ctrl-btn--lg):not(
             .l-player-bar__ctrl-btn--play
-        ) {
+        ):not(.l-player-bar__repeat) {
         display: none;
     }
 
