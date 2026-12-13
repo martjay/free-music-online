@@ -23,6 +23,7 @@ import {
     Disc3,
     Copy,
     ListEnd,
+    ListMusic,
     ListPlus,
     ListX,
     Trash2,
@@ -47,6 +48,20 @@ export interface MusicItemMenuContext {
     sheetId?: string;
     /** 若来自下载队列，提供暂停 / 继续 / 重试 / 删除任务操作 */
     downloadTask?: IDownloadTask;
+}
+
+/** 追加到播放队列末尾。已在队列中的歌曲不重复加入。 */
+function addItemsToQueue(items: IMusic.IMusicItem[]): void {
+    const added = trackPlayer.appendToQueue(items);
+    if (added === 0) {
+        showToast(i18n.t('playback.already_in_queue'));
+        return;
+    }
+    showToast(
+        added === 1
+            ? i18n.t('playback.added_to_queue')
+            : i18n.t('playback.added_to_queue_count', { count: added }),
+    );
 }
 
 /** 复制文本到剪贴板并弹出 toast */
@@ -173,6 +188,14 @@ export function MusicItemMenu(ctx: MusicItemMenuContext): ContextMenuEntry[] {
                 showToast(i18n.t('playback.added_to_next'));
             },
         });
+        if (sheetId !== PLAY_QUEUE_SHEET_ID) {
+            entries.push({
+                id: 'add-to-queue',
+                icon: <ListMusic />,
+                label: i18n.t('playback.add_to_queue'),
+                onClick: () => addItemsToQueue(items),
+            });
+        }
         if (sheetId === PLAY_QUEUE_SHEET_ID) {
             entries.push({
                 id: 'remove-from-queue',
@@ -185,7 +208,7 @@ export function MusicItemMenu(ctx: MusicItemMenuContext): ContextMenuEntry[] {
         return entries;
     }
 
-    // ── 下一首播放 ──
+    // ── 下一首播放：插到当前歌曲后面，不放到队列末尾 ──
     entries.push({
         id: 'play-next',
         icon: <ListEnd />,
@@ -195,6 +218,15 @@ export function MusicItemMenu(ctx: MusicItemMenuContext): ContextMenuEntry[] {
             showToast(i18n.t('playback.added_to_next'));
         },
     });
+
+    if (sheetId !== PLAY_QUEUE_SHEET_ID) {
+        entries.push({
+            id: 'add-to-queue',
+            icon: <ListMusic />,
+            label: i18n.t('playback.add_to_queue'),
+            onClick: () => addItemsToQueue(items),
+        });
+    }
 
     // ── 添加到歌单 ──
     entries.push({

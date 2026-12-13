@@ -10,7 +10,6 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-    ArrowLeft,
     FolderPlus,
     Heart,
     ListMusic,
@@ -40,6 +39,7 @@ import { StatusPlaceholder } from '../../components/ui/StatusPlaceholder';
 import { showContextMenu } from '../../components/ui/ContextMenu/contextMenuManager';
 import { showModal } from '../../components/ui/Modal/modalManager';
 import { showToast } from '../../components/ui/Toast';
+import { AccountSheetView } from '../../components/business/AccountSheetView';
 import './index.scss';
 
 type QqTab = 'likes' | 'recommend' | 'playlists';
@@ -53,11 +53,27 @@ interface PlaylistGridItem extends IMediaGridItem {
 interface PlaylistDetail {
     playlistId: string;
     title: string;
+    creator?: string;
+    artwork?: string;
+    description?: string;
+    songCount?: number;
     songs: IMusic.IMusicItem[];
     /** number = 下一页 offset；null = 已到底 */
     nextOffset: number | null;
     status: RequestStatus;
     loadMoreStatus: RequestStatus;
+}
+
+function sheetFromDetail(detail: PlaylistDetail): IMusic.IMusicSheetItem {
+    return {
+        platform: 'tx',
+        id: detail.playlistId,
+        title: detail.title,
+        artist: detail.creator,
+        artwork: detail.artwork,
+        description: detail.description,
+        worksNum: detail.songCount ?? detail.songs.length,
+    };
 }
 
 function mergePlaylists(
@@ -334,6 +350,9 @@ export default function QqMusicPage() {
                     return {
                         ...previous,
                         title: result.title || previous.title || target.title,
+                        description: result.description || previous.description,
+                        creator: result.creator || previous.creator,
+                        artwork: result.artwork || previous.artwork,
                         songs:
                             mode === 'append' ? [...previous.songs, ...result.songs] : result.songs,
                         nextOffset: result.nextOffset ?? null,
@@ -410,10 +429,16 @@ export default function QqMusicPage() {
             try {
                 let playlistId = '';
                 let title = '';
+                let creator = '';
+                let artwork = '';
+                let songCount: number | undefined;
                 let songOffset = 0;
                 if (mode === 'append') {
                     playlistId = likesDetail?.playlistId ?? '';
                     title = likesDetail?.title ?? '';
+                    creator = likesDetail?.creator ?? '';
+                    artwork = likesDetail?.artwork ?? '';
+                    songCount = likesDetail?.songCount;
                     songOffset = likesDetail?.nextOffset ?? 0;
                     if (!playlistId || likesDetail?.nextOffset == null) return;
                 } else {
@@ -429,6 +454,9 @@ export default function QqMusicPage() {
                         if (liked) {
                             playlistId = liked.id;
                             title = liked.name;
+                            creator = liked.creator ?? '';
+                            artwork = liked.artwork ?? '';
+                            songCount = liked.songCount;
                             break;
                         }
                         if (page.nextOffset == null) break;
@@ -455,6 +483,10 @@ export default function QqMusicPage() {
                 setLikesDetail((previous) => ({
                     playlistId,
                     title: result.title || title || previous?.title || '',
+                    creator: result.creator || creator || previous?.creator,
+                    artwork: result.artwork || artwork || previous?.artwork,
+                    description: result.description || previous?.description,
+                    songCount: songCount ?? previous?.songCount,
                     songs:
                         mode === 'append'
                             ? [...(previous?.songs ?? []), ...result.songs]
@@ -649,6 +681,9 @@ export default function QqMusicPage() {
             setPlaylistDetail({
                 playlistId: item.id,
                 title: item.title,
+                creator: item.creator,
+                artwork: item.artwork,
+                songCount: item.songCount,
                 songs: [],
                 nextOffset: 0,
                 status: RequestStatus.Pending,
@@ -778,11 +813,6 @@ export default function QqMusicPage() {
         },
         [],
     );
-
-    const detailSongsEmpty =
-        playlistDetail?.status === RequestStatus.Pending && playlistDetail.songs.length === 0;
-    const detailSongsError =
-        playlistDetail?.status === RequestStatus.Error && playlistDetail?.songs.length === 0;
 
     const playlistSubtitle = useCallback(
         (item: PlaylistGridItem) => {
@@ -986,154 +1016,79 @@ export default function QqMusicPage() {
                                 ) : null}
                             </>
                         ) : activeTab === 'likes' ? (
-                            <>
-                                <div className="p-qq-music__toolbar">
-                                    <SongToolbar
-                                        searchPlaceholder={t('playlist.sheet_search_placeholder')}
-                                        searchValue={searchValue}
-                                        onSearchChange={setSearchValue}
-                                        onPlayAll={handlePlayAll}
-                                        disabled={
-                                            !songsReady || (likesDetail?.songs.length ?? 0) === 0
-                                        }
-                                    >
-                                        <span className="p-qq-music__count">
-                                            {t('qq.my_likes')}
-                                            {' · '}
-                                            {likesDetail?.nextOffset == null
-                                                ? t('qq.total_count', {
-                                                      count: likesDetail?.songs.length ?? 0,
-                                                  })
-                                                : t('netease.playlist_loading')}
-                                        </span>
-                                    </SongToolbar>
-                                    <ListPagerBar
-                                        page={safeSongPage}
-                                        pageCount={songPageCount}
-                                        onChange={setSongPage}
-                                    />
-                                </div>
-                                {likesDetail?.status === RequestStatus.Pending || !likesDetail ? (
-                                    <StatusPlaceholder status={RequestStatus.Pending} />
-                                ) : likesDetail.status === RequestStatus.Error ? (
-                                    <StatusPlaceholder
-                                        status={RequestStatus.Error}
-                                        onRetry={() => void loadLikes(userId, 'replace')}
-                                    />
-                                ) : likesDetail.songs.length === 0 ? (
-                                    <StatusPlaceholder
-                                        status={RequestStatus.Done}
-                                        isEmpty
-                                        emptyTitle={t('qq.likes_empty')}
-                                    />
-                                ) : (
-                                    <SongTable
-                                        data={songSlice}
-                                        indexOffset={safeSongPage * 50}
-                                        playQueue={
-                                            deferredSearch.trim() ? filteredSongs : currentSongs
-                                        }
-                                        requestStatus={RequestStatus.Done}
-                                        enableSelection
-                                        statusColumn={(item) => (
-                                            <>
-                                                <FavoriteButton musicItem={item} size="sm" />
-                                                <DownloadButton musicItem={item} size="sm" />
-                                            </>
-                                        )}
-                                        onRowContextMenu={handleRowContextMenu}
-                                    />
-                                )}
-                                {likesDetail?.loadMoreStatus === RequestStatus.Error ? (
-                                    <ListFooter
-                                        status={likesDetail.loadMoreStatus}
-                                        onRetry={() => void loadLikes(userId, 'append')}
-                                    />
-                                ) : null}
-                            </>
+                            !likesDetail ||
+                            (likesDetail.status === RequestStatus.Pending &&
+                                !likesDetail.playlistId) ? (
+                                <StatusPlaceholder status={RequestStatus.Pending} />
+                            ) : likesDetail.status === RequestStatus.Error &&
+                              likesDetail.songs.length === 0 ? (
+                                <StatusPlaceholder
+                                    status={RequestStatus.Error}
+                                    onRetry={() => void loadLikes(userId, 'replace')}
+                                />
+                            ) : !likesDetail.playlistId ? (
+                                <StatusPlaceholder
+                                    status={RequestStatus.Done}
+                                    isEmpty
+                                    emptyTitle={t('qq.likes_empty')}
+                                />
+                            ) : (
+                                <AccountSheetView
+                                    sheet={sheetFromDetail({
+                                        ...likesDetail,
+                                        title: likesDetail.title || t('qq.my_likes'),
+                                    })}
+                                    songs={likesDetail.songs}
+                                    pageSongs={songSlice}
+                                    page={safeSongPage}
+                                    pageCount={songPageCount}
+                                    pageSize={50}
+                                    onPageChange={setSongPage}
+                                    searchValue={searchValue}
+                                    onSearchChange={setSearchValue}
+                                    onPlayAll={handlePlayAll}
+                                    songsReady={
+                                        likesDetail.status === RequestStatus.Done &&
+                                        likesDetail.nextOffset == null
+                                    }
+                                    status={likesDetail.status}
+                                    onRetry={() => void loadLikes(userId, 'replace')}
+                                    emptyTitle={t('qq.likes_empty')}
+                                    playQueue={deferredSearch.trim() ? filteredSongs : currentSongs}
+                                    onRowContextMenu={handleRowContextMenu}
+                                    footer={
+                                        likesDetail.loadMoreStatus === RequestStatus.Error ? (
+                                            <ListFooter
+                                                status={likesDetail.loadMoreStatus}
+                                                onRetry={() => void loadLikes(userId, 'append')}
+                                            />
+                                        ) : null
+                                    }
+                                />
+                            )
                         ) : playlistDetail ? (
-                            <>
-                                <div className="p-qq-music__detail-header">
-                                    <Button
-                                        variant="ghost"
-                                        size="sm"
-                                        icon={<ArrowLeft size={16} />}
-                                        onClick={closeDetail}
-                                    >
-                                        {t('qq.back_to_playlists')}
-                                    </Button>
-                                    <div className="p-qq-music__detail-title">
-                                        <span>{playlistDetail.title}</span>
-                                    </div>
-                                </div>
-
-                                <div className="p-qq-music__toolbar">
-                                    <SongToolbar
-                                        searchPlaceholder={t('playlist.sheet_search_placeholder')}
-                                        searchValue={searchValue}
-                                        onSearchChange={setSearchValue}
-                                        onPlayAll={handlePlayAll}
-                                        disabled={!songsReady || playlistDetail.songs.length === 0}
-                                    >
-                                        <span className="p-qq-music__count">
-                                            {playlistDetail.nextOffset == null
-                                                ? t('qq.total_count', {
-                                                      count: playlistDetail.songs.length,
-                                                  })
-                                                : t('netease.playlist_loading')}
-                                        </span>
-                                        <Button
-                                            variant="secondary"
-                                            size="md"
-                                            icon={<FolderPlus size={16} />}
-                                            onClick={handleAddToSheet}
-                                            disabled={playlistDetail.songs.length === 0}
-                                        >
-                                            {t('playlist.add_to_sheet_menu')}
-                                        </Button>
-                                        <Button
-                                            variant="secondary"
-                                            size="md"
-                                            icon={<RotateCw size={16} />}
-                                            onClick={() => void handleRefresh()}
-                                        >
-                                            {t('common.retry')}
-                                        </Button>
-                                    </SongToolbar>
-                                    <ListPagerBar
-                                        page={safeSongPage}
-                                        pageCount={songPageCount}
-                                        onChange={setSongPage}
-                                    />
-                                </div>
-
-                                {detailSongsEmpty ? (
-                                    <StatusPlaceholder status={RequestStatus.Pending} />
-                                ) : detailSongsError ? (
-                                    <StatusPlaceholder
-                                        status={RequestStatus.Error}
-                                        onRetry={() => void handleRefresh()}
-                                    />
-                                ) : (
-                                    <SongTable
-                                        data={songSlice}
-                                        indexOffset={safeSongPage * 50}
-                                        playQueue={
-                                            deferredSearch.trim() ? filteredSongs : currentSongs
-                                        }
-                                        requestStatus={RequestStatus.Done}
-                                        enableSelection
-                                        statusColumn={(item) => (
-                                            <>
-                                                <FavoriteButton musicItem={item} size="sm" />
-                                                <DownloadButton musicItem={item} size="sm" />
-                                            </>
-                                        )}
-                                        onRowContextMenu={handleRowContextMenu}
-                                    />
-                                )}
-                                {playlistDetail.status === RequestStatus.Done &&
-                                    playlistDetail.nextOffset != null && (
+                            <AccountSheetView
+                                sheet={sheetFromDetail(playlistDetail)}
+                                onBack={closeDetail}
+                                backLabel={t('qq.back_to_playlists')}
+                                songs={playlistDetail.songs}
+                                pageSongs={songSlice}
+                                page={safeSongPage}
+                                pageCount={songPageCount}
+                                pageSize={50}
+                                onPageChange={setSongPage}
+                                searchValue={searchValue}
+                                onSearchChange={setSearchValue}
+                                onPlayAll={handlePlayAll}
+                                songsReady={songsReady}
+                                status={playlistDetail.status}
+                                onRetry={() => void handleRefresh()}
+                                emptyTitle={t('qq.no_playlists')}
+                                playQueue={deferredSearch.trim() ? filteredSongs : currentSongs}
+                                onRowContextMenu={handleRowContextMenu}
+                                footer={
+                                    playlistDetail.status === RequestStatus.Done &&
+                                    playlistDetail.nextOffset != null ? (
                                         <PageMore
                                             status={playlistDetail.loadMoreStatus}
                                             load={() =>
@@ -1144,8 +1099,9 @@ export default function QqMusicPage() {
                                                 )
                                             }
                                         />
-                                    )}
-                            </>
+                                    ) : null
+                                }
+                            />
                         ) : (
                             <>
                                 <div className="p-qq-music__scope-row">

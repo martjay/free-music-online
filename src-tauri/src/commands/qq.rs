@@ -154,6 +154,9 @@ pub struct QqPlaylistsPage {
 #[serde(rename_all = "camelCase")]
 pub struct QqPlaylistSongsPage {
     pub title: String,
+    pub description: Option<String>,
+    pub creator: Option<String>,
+    pub artwork: Option<String>,
     pub songs: Vec<QqSong>,
     pub next_offset: Option<i64>,
 }
@@ -1103,6 +1106,15 @@ fn map_playlist_page(
         title: info
             .map(|info| text_of(info, &["title", "dissname"]))
             .unwrap_or_default(),
+        description: info.and_then(|info| text_opt(info, &["desc", "description", "dir_desc"])),
+        creator: info.and_then(|info| {
+            let name = text_of(info, &["host_nick", "nickname", "nick"]);
+            (!name.is_empty()).then_some(name)
+        }),
+        artwork: info.and_then(|info| {
+            text_opt(info, &["picurl", "logo", "imgurl", "pic"])
+                .and_then(|url| normalize_qq_media_url(&url))
+        }),
         songs,
         next_offset: more.then_some(next),
     })

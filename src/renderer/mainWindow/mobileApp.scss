@@ -590,9 +590,38 @@ html.is-mobile-app {
         border-radius: 0;
     }
 
+    .l-queue-drawer__header {
+        align-items: flex-start;
+        flex-wrap: wrap;
+    }
+
+    .l-queue-drawer__header-left,
+    .l-queue-drawer__header-right {
+        min-width: 0;
+    }
+
+    .l-queue-drawer__header-right {
+        flex: 1 1 auto;
+    }
+
     .l-queue-drawer__item-download,
     .l-queue-drawer__item-remove {
         opacity: 1;
+    }
+
+    .list-pager {
+        gap: 4px;
+    }
+
+    .list-pager__btn,
+    .list-pager__page {
+        min-width: 28px;
+        height: 32px;
+        padding: 0 8px;
+    }
+
+    .list-pager-bar {
+        padding-top: 8px;
     }
 
     .context-menu {

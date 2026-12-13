@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { cn } from '@common/cn';
 import './index.scss';
 
@@ -87,6 +88,42 @@ export interface ContextMenuProps {
     className?: string;
 }
 
+const VIEWPORT_MARGIN = 8;
+
+interface MenuBox {
+    x: number;
+    y: number;
+    maxHeight: number | null;
+}
+
+/** 把菜单放进窗口。下方不够就翻到指针上方；两边都不够则占用更大的一侧并滚动。 */
+function placeMenu(
+    anchor: ContextMenuPosition,
+    width: number,
+    height: number,
+    viewportWidth: number,
+    viewportHeight: number,
+): MenuBox {
+    const margin = VIEWPORT_MARGIN;
+    let x = anchor.x;
+    if (x + width > viewportWidth - margin) x = viewportWidth - width - margin;
+    if (x < margin) x = margin;
+
+    const spaceBelow = viewportHeight - margin - anchor.y;
+    const spaceAbove = anchor.y - margin;
+
+    if (height <= spaceBelow) {
+        return { x, y: anchor.y, maxHeight: null };
+    }
+    if (height <= spaceAbove) {
+        return { x, y: Math.max(margin, anchor.y - height), maxHeight: null };
+    }
+    if (spaceAbove > spaceBelow) {
+        return { x, y: margin, maxHeight: Math.max(spaceAbove, margin) };
+    }
+    return { x, y: anchor.y, maxHeight: Math.max(spaceBelow, margin) };
+}
+
 /**
  * ContextMenu — 模式组件
  *
@@ -95,7 +132,7 @@ export interface ContextMenuProps {
  *   - 圆角 8px，边框 border-default，阴影 shadow-lg
  *   - 菜单项 hover：品牌色填充 + 深色文字
  *   - 危险项 hover：danger 背景 + 红色文字
- *   - 支持边缘检测自动调整位置
+ *   - 贴边时翻到窗口内；放不下则在菜单内部滚动
  *
  * 使用方式：
  *   1. 标准模板 — 传 items 数组即可
@@ -103,30 +140,43 @@ export interface ContextMenuProps {
  */
 function ContextMenu({ visible, position, items, children, onClose, className }: ContextMenuProps) {
     const menuRef = useRef<HTMLDivElement>(null);
-    const [adjustedPos, setAdjustedPos] = useState(position);
+    const [box, setBox] = useState<MenuBox | null>(null);
 
-    // ── 位置调整（边缘检测，避免首帧闪烁） ──
+    // ── 位置调整（贴边翻转，避免首帧闪到窗口外） ──
     useLayoutEffect(() => {
         if (!visible) return;
         const el = menuRef.current;
-        if (!el) {
-            setAdjustedPos(position);
-            return;
-        }
+        if (!el) return;
 
-        const rect = el.getBoundingClientRect();
-        const vw = window.innerWidth;
-        const vh = window.innerHeight;
-        const margin = 8;
+        let frame = 0;
 
-        let x = position.x;
-        let y = position.y;
-        if (x + rect.width > vw - margin) x = vw - rect.width - margin;
-        if (y + rect.height > vh - margin) y = vh - rect.height - margin;
-        if (x < margin) x = margin;
-        if (y < margin) y = margin;
+        const measure = () => {
+            el.style.maxHeight = 'none';
+            const width = el.offsetWidth;
+            const height = el.offsetHeight;
+            if (width === 0 || height === 0) {
+                frame = requestAnimationFrame(measure);
+                return;
+            }
 
-        setAdjustedPos({ x, y });
+            const next = placeMenu(position, width, height, window.innerWidth, window.innerHeight);
+            el.style.maxHeight = next.maxHeight == null ? '' : `${next.maxHeight}px`;
+            setBox((current) =>
+                current &&
+                current.x === next.x &&
+                current.y === next.y &&
+                current.maxHeight === next.maxHeight
+                    ? current
+                    : next,
+            );
+        };
+
+        measure();
+        window.addEventListener('resize', measure);
+        return () => {
+            cancelAnimationFrame(frame);
+            window.removeEventListener('resize', measure);
+        };
     }, [visible, position, items, children]);
 
     // ── 点击外部 / 滚动 → 关闭 ──
@@ -202,16 +252,24 @@ function ContextMenu({ visible, position, items, children, onClose, className }:
         });
     };
 
-    return (
+    const menu = (
         <div
             ref={menuRef}
             className={cn('context-menu', className)}
-            style={{ left: adjustedPos.x, top: adjustedPos.y }}
+            style={{
+                left: box?.x ?? position.x,
+                top: box?.y ?? position.y,
+                maxHeight: box?.maxHeight ?? undefined,
+                visibility: box ? 'visible' : 'hidden',
+            }}
             role="menu"
         >
             {renderContent()}
         </div>
     );
+
+    // 挂到 body，避开主壳的 overflow 裁切。网页画不出窗口，所以只在窗口内翻转。
+    return createPortal(menu, document.body);
 }
 
 // ── 复合组件导出 ──

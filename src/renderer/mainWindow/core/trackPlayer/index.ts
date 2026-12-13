@@ -721,10 +721,25 @@ class TrackPlayer {
         this.playQueue.addNext(items);
     }
 
-    /** 追加到当前队列末尾，不打断正在播放的歌 */
-    appendToQueue(items: (IMusic.IMusicItem | IMusicItemSlim)[]): void {
-        if (items.length === 0) return;
-        this.playQueue.append(items);
+    /**
+     * 追加到当前队列末尾，不打断正在播放的歌。
+     * 已在队列里的歌不再重复加入。返回实际加入的数量。
+     */
+    appendToQueue(items: (IMusic.IMusicItem | IMusicItemSlim)[]): number {
+        if (items.length === 0) return 0;
+        const existing = new Set(
+            this.playQueue.queue.map((item) => compositeKey(item.platform, String(item.id))),
+        );
+        const fresh: (IMusic.IMusicItem | IMusicItemSlim)[] = [];
+        for (const item of items) {
+            const key = compositeKey(item.platform, String(item.id));
+            if (existing.has(key)) continue;
+            existing.add(key);
+            fresh.push(item);
+        }
+        if (fresh.length === 0) return 0;
+        this.playQueue.append(fresh);
+        return fresh.length;
     }
 
     /** 从队列中移除歌曲。若移除了当前正在播放的曲目，自动切到下一首或清空 */

@@ -95,12 +95,18 @@ function completePlaylist(raw: RawPlaylistBrief): INeteasePlaylist {
             Number.isSafeInteger(raw.trackCount) && (raw.trackCount ?? 0) >= 0
                 ? raw.trackCount
                 : undefined,
-        artwork: normalizeUrl(raw.coverImgUrl),
+        description: nonemptyText(raw.description) || nonemptyText(raw.copywriter),
+        artwork: normalizeUrl(raw.coverImgUrl || raw.picUrl),
         specialType:
             Number.isSafeInteger(raw.specialType) && (raw.specialType ?? 0) >= 0
                 ? raw.specialType
                 : undefined,
     };
+}
+
+function nonemptyText(value?: string): string | undefined {
+    const text = value?.trim();
+    return text ? text : undefined;
 }
 
 function normalizeUrl(url?: string): string {
@@ -356,7 +362,14 @@ export function createNeteaseCore(transport: INeteaseTransport) {
             if (!id) throw new Error('网易云歌单曲目数据不完整');
             return id;
         });
-        return { title: playlist.name?.trim() ?? '', trackIds };
+        return {
+            title: playlist.name?.trim() ?? '',
+            description: nonemptyText(playlist.description) || nonemptyText(playlist.copywriter),
+            creator: nonemptyText(playlist.creator?.nickname),
+            artwork: normalizeUrl(playlist.coverImgUrl || playlist.picUrl) || undefined,
+            songCount: trackIds.length,
+            trackIds,
+        };
     }
 
     async function getPlaylistSongs(ids: string[]): Promise<IMusic.IMusicItem[]> {

@@ -1,4 +1,12 @@
-import { useState, useMemo, useDeferredValue, useCallback, type MouseEvent } from 'react';
+import {
+    useState,
+    useMemo,
+    useDeferredValue,
+    useCallback,
+    useEffect,
+    useRef,
+    type MouseEvent,
+} from 'react';
 import { useParams, useLocation } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import { Heart, FolderPlus } from 'lucide-react';
@@ -11,11 +19,14 @@ import { FavoriteButton } from '../../components/business/FavoriteButton';
 import { DownloadButton } from '../../components/business/DownloadButton';
 import { SongToolbar } from '../../components/ui/SongToolbar';
 import { ListFooter } from '../../components/ui/ListFooter';
+import { ListPagerBar } from '../../components/ui/ListPager';
 import { Button } from '../../components/ui/Button';
 import { showContextMenu } from '../../components/ui/ContextMenu/contextMenuManager';
 import { showModal } from '../../components/ui/Modal/modalManager';
 import { useSheetDetail } from './useSheetDetail';
 import './index.scss';
+
+const SHEET_PAGE_SIZE = 50;
 
 /**
  * SheetPage — 远程歌单详情页
@@ -39,7 +50,7 @@ export default function SheetPage() {
         };
     }, [platform, id, location.state]);
 
-    const { sheetItem, musicList, requestStatus, isEnd, loadMore, retry, syncStarredSheet } =
+    const { sheetItem, musicList, requestStatus, isEnd, retry, syncStarredSheet } =
         useSheetDetail(originalItem);
 
     // ── 本地搜索 ──
@@ -56,6 +67,29 @@ export default function SheetPage() {
                 (item.album ?? '').toLowerCase().includes(keyword),
         );
     }, [musicList, deferredSearch]);
+
+    const [page, setPage] = useState(0);
+    const pageCount = Math.max(1, Math.ceil(filteredList.length / SHEET_PAGE_SIZE));
+    const safePage = Math.min(page, pageCount - 1);
+    const pageSongs = filteredList.slice(
+        safePage * SHEET_PAGE_SIZE,
+        safePage * SHEET_PAGE_SIZE + SHEET_PAGE_SIZE,
+    );
+    const listReady = isEnd || requestStatus === RequestStatus.Error;
+
+    useEffect(() => {
+        setPage(0);
+    }, [deferredSearch, originalItem.platform, originalItem.id]);
+
+    const skipPageScroll = useRef(true);
+    useEffect(() => {
+        if (skipPageScroll.current) {
+            skipPageScroll.current = false;
+            return;
+        }
+        const node = document.querySelector('.l-app-shell__content');
+        if (node instanceof HTMLElement) node.scrollTop = 0;
+    }, [safePage]);
 
     // ── 操作回调 ──
     const handlePlayAll = useCallback(() => {
@@ -108,13 +142,14 @@ export default function SheetPage() {
                     searchValue={searchValue}
                     onSearchChange={setSearchValue}
                     onPlayAll={handlePlayAll}
-                    disabled={musicList.length === 0}
+                    playDisabled={!listReady || filteredList.length === 0}
                 >
                     <Button
                         variant="secondary"
                         size="md"
                         icon={<FolderPlus size={16} />}
                         onClick={handleAddToSheet}
+                        disabled={!listReady || musicList.length === 0}
                     >
                         {t('playlist.add_to_sheet_menu')}
                     </Button>
@@ -134,16 +169,17 @@ export default function SheetPage() {
                         {isStarred ? t('playlist.unstar') : t('playlist.star')}
                     </Button>
                 </SongToolbar>
+                {pageCount > 1 ? (
+                    <ListPagerBar page={safePage} pageCount={pageCount} onChange={setPage} />
+                ) : null}
             </div>
 
             <SongTable
-                data={filteredList}
+                data={pageSongs}
+                indexOffset={safePage * SHEET_PAGE_SIZE}
+                playQueue={deferredSearch.trim() ? filteredList : musicList}
                 requestStatus={musicList.length > 0 ? RequestStatus.Done : requestStatus}
                 onRetry={retry}
-                enableLoadMore={!isEnd && musicList.length > 0}
-                loadMoreStatus={requestStatus}
-                onLoadMore={loadMore}
-                onLoadMoreRetry={retry}
                 enableSelection
                 statusColumn={(item) => (
                     <>
@@ -154,7 +190,9 @@ export default function SheetPage() {
                 onRowContextMenu={handleRowContextMenu}
             />
 
-            {isEnd && musicList.length > 0 && <ListFooter status={RequestStatus.Done} />}
+            {requestStatus === RequestStatus.Error && musicList.length > 0 ? (
+                <ListFooter status={requestStatus} onRetry={retry} />
+            ) : null}
         </div>
     );
 }

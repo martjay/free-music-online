@@ -5,6 +5,7 @@ import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { Input } from '@renderer/mainWindow/components/ui/Input';
 import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import musicSheet from '@infra/musicSheet/renderer';
+import type { IMusicItemSlim } from '@appTypes/infra/musicSheet';
 import './index.scss';
 
 /** 歌单名称最大长度 */
@@ -13,7 +14,7 @@ const SHEET_NAME_MAX_LENGTH = 120;
 export interface CreateSheetModalProps {
     close: () => void;
     /** 创建后自动添加到新歌单的歌曲（可选） */
-    initMusicItems?: IMusic.IMusicItem[];
+    initMusicItems?: Array<IMusic.IMusicItem | IMusicItemSlim>;
 }
 
 /**

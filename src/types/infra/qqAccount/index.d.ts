@@ -26,6 +26,9 @@ export interface IQqPlaylistPage {
 
 export interface IQqPlaylistSongs {
     title?: string;
+    description?: string;
+    creator?: string;
+    artwork?: string;
     songs: IMusic.IMusicItem[];
     /** null 表示明确到底；undefined 表示服务端未提供下一页游标 */
     nextOffset?: number | null;

@@ -9,7 +9,7 @@
 // 状态驱动: jotai atom (queueDrawerState.ts)
 // 基础组件: ui/Drawer (提供面板框架、动画、遮罩、键盘关闭)
 
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAtomValue } from 'jotai/react';
 import { Virtuoso } from 'react-virtuoso';
@@ -27,6 +27,7 @@ import Drawer from '../../ui/Drawer';
 import { queueDrawerOpenAtom, closeQueueDrawer } from './queueDrawerState';
 import './index.scss';
 import { showContextMenu } from '../../ui/ContextMenu/contextMenuManager';
+import { showModal } from '../../ui/Modal/modalManager';
 import { PLAY_QUEUE_SHEET_ID } from '@infra/musicSheet/common/constant';
 import { DownloadButton } from '../../business/DownloadButton';
 
@@ -44,20 +45,25 @@ interface QueueItemRowProps {
     item: IMusicItemSlim;
     index: number;
     isActive: boolean;
+    isSelected: boolean;
     onPlay: (index: number) => void;
-    onRemove: (item: IMusicItemSlim) => void;
-    onContextMenu: (item: IMusicItemSlim, e: React.MouseEvent) => void;
+    onSelect: (index: number, event: React.MouseEvent) => void;
+    onRemove: (item: IMusicItemSlim, index: number, bulk: boolean) => void;
+    onContextMenu: (item: IMusicItemSlim, index: number, event: React.MouseEvent) => void;
 }
 
 const QueueItemRow = React.memo(function QueueItemRow({
     item,
     index,
     isActive,
+    isSelected,
     onPlay,
+    onSelect,
     onRemove,
     onContextMenu,
 }: QueueItemRowProps) {
     const { t } = useTranslation();
+    const mobile = isMobileApp();
     const handleDoubleClick = useCallback(() => onPlay(index), [onPlay, index]);
     const handlePlayClick = useCallback(
         (e: React.MouseEvent) => {
@@ -67,28 +73,38 @@ const QueueItemRow = React.memo(function QueueItemRow({
         [onPlay, index],
     );
 
+    const handleClick = useCallback(
+        (e: React.MouseEvent) => {
+            if ((e.target as HTMLElement).closest('button')) return;
+            if (mobile) {
+                onPlay(index);
+                return;
+            }
+            onSelect(index, e);
+        },
+        [mobile, onPlay, onSelect, index],
+    );
+
     const handleContextMenu = useCallback(
         (e: React.MouseEvent) => {
             e.preventDefault();
-            if (!isRadioBrowserMedia(item)) onContextMenu(item, e);
+            if (!isRadioBrowserMedia(item)) onContextMenu(item, index, e);
         },
-        [onContextMenu, item],
+        [onContextMenu, item, index],
     );
 
     const handleRemoveClick = useCallback(
         (e: React.MouseEvent) => {
             e.stopPropagation();
-            onRemove(item);
+            onRemove(item, index, false);
         },
-        [onRemove, item],
+        [onRemove, item, index],
     );
 
     const longPressHandlers = useLongPressContextMenu(handleContextMenu, {
         disabled: isRadioBrowserMedia(item),
         ignoreInteractiveChildren: true,
     });
-
-    const mobile = isMobileApp();
 
     const handleKeyDown = useCallback(
         (e: React.KeyboardEvent) => {
@@ -97,7 +113,8 @@ const QueueItemRow = React.memo(function QueueItemRow({
                 onPlay(index);
             }
             if (e.key === 'Delete' || e.key === 'Backspace') {
-                onRemove(item);
+                e.preventDefault();
+                onRemove(item, index, true);
             }
         },
         [onPlay, onRemove, index, item],
@@ -105,16 +122,21 @@ const QueueItemRow = React.memo(function QueueItemRow({
 
     return (
         <div
-            className={cn('l-queue-drawer__item', isActive && 'is-active')}
+            className={cn(
+                'l-queue-drawer__item',
+                isActive && 'is-active',
+                isSelected && 'is-selected',
+            )}
             style={{ height: ITEM_HEIGHT }}
-            onClick={mobile ? handlePlayClick : undefined}
+            onClick={handleClick}
             onDoubleClick={handleDoubleClick}
             onContextMenu={handleContextMenu}
             onKeyDown={handleKeyDown}
             {...longPressHandlers}
             tabIndex={0}
             role="option"
-            aria-selected={isActive}
+            aria-selected={isSelected}
+            aria-current={isActive ? 'true' : undefined}
         >
             {/* Active indicator bar */}
             {isActive && <div className="l-queue-drawer__active-bar" />}
@@ -204,13 +226,39 @@ const virtuosoComponents = { List: VirtuosoList };
  * 右侧滑出的播放队列抽屉。
  * - 使用 Virtuoso 虚拟滚动渲染队列列表
  * - 高亮当前播放项并自动滚动到视口
- * - 支持单曲移除和清空队列操作
+ * - 支持多选、Ctrl+A 全选、单曲移除和清空队列
  */
 export default function QueueDrawer() {
     const { t } = useTranslation();
     const open = useAtomValue(queueDrawerOpenAtom);
     const queue = useMusicQueue();
     const currentMusic = useCurrentMusic();
+    const panelRef = useRef<HTMLDivElement>(null);
+    const queueRef = useRef(queue);
+    queueRef.current = queue;
+    const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
+    const selectedRef = useRef(selectedIds);
+    selectedRef.current = selectedIds;
+    const lastIndexRef = useRef(-1);
+
+    useEffect(() => {
+        selectedRef.current = new Set();
+        lastIndexRef.current = -1;
+        setSelectedIds(new Set());
+    }, [queue]);
+
+    useEffect(() => {
+        if (!open) {
+            selectedRef.current = new Set();
+            lastIndexRef.current = -1;
+            setSelectedIds(new Set());
+            return;
+        }
+        const frame = requestAnimationFrame(() => {
+            panelRef.current?.focus({ preventScroll: true });
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [open]);
 
     // 计算当前播放的索引
     const activeIndex = useMemo(() => {
@@ -230,27 +278,89 @@ export default function QueueDrawer() {
         trackPlayer.playIndex(index);
     }, []);
 
-    const handleRemove = useCallback((item: IMusicItemSlim) => {
-        trackPlayer.removeMusic(item);
+    const handleSelect = useCallback((index: number, event: React.MouseEvent) => {
+        const current = selectedRef.current;
+        let next: Set<number>;
+        if (event.ctrlKey || event.metaKey) {
+            next = new Set(current);
+            if (next.has(index)) next.delete(index);
+            else next.add(index);
+            lastIndexRef.current = index;
+        } else if (event.shiftKey && lastIndexRef.current >= 0) {
+            const start = Math.min(lastIndexRef.current, index);
+            const end = Math.max(lastIndexRef.current, index);
+            next = new Set();
+            for (let i = start; i <= end; i++) next.add(i);
+        } else {
+            next = new Set([index]);
+            lastIndexRef.current = index;
+        }
+        selectedRef.current = next;
+        setSelectedIds(next);
     }, []);
 
-    const handleContextMenu = useCallback((item: IMusicItemSlim, e: React.MouseEvent) => {
-        showContextMenu(
-            'MusicItemMenu',
-            {
-                x: e.clientX,
-                y: e.clientY,
-            },
-            {
-                musicItems: item,
-                sheetId: PLAY_QUEUE_SHEET_ID,
-            },
-        );
+    const handleRemove = useCallback((item: IMusicItemSlim, index: number, bulk: boolean) => {
+        const ids = selectedRef.current;
+        if (bulk && ids.has(index) && ids.size > 1) {
+            const picked = queueRef.current.filter((_, row) => ids.has(row));
+            void trackPlayer.removeMusic(picked);
+            return;
+        }
+        void trackPlayer.removeMusic(item);
+    }, []);
+
+    const handleContextMenu = useCallback(
+        (item: IMusicItemSlim, index: number, e: React.MouseEvent) => {
+            let ids = selectedRef.current;
+            if (!ids.has(index)) {
+                ids = new Set([index]);
+                selectedRef.current = ids;
+                setSelectedIds(ids);
+                lastIndexRef.current = index;
+            }
+            const picked = queueRef.current.filter((_, row) => ids.has(row));
+            showContextMenu(
+                'MusicItemMenu',
+                {
+                    x: e.clientX,
+                    y: e.clientY,
+                },
+                {
+                    musicItems: picked.length > 0 ? picked : item,
+                    sheetId: PLAY_QUEUE_SHEET_ID,
+                },
+            );
+        },
+        [],
+    );
+
+    const handlePanelKeyDown = useCallback((event: React.KeyboardEvent) => {
+        if (event.key.toLowerCase() !== 'a' || event.altKey) return;
+        if (!event.ctrlKey && !event.metaKey) return;
+        const target = event.target;
+        if (
+            target instanceof HTMLElement &&
+            target.closest('input, textarea, [contenteditable="true"]')
+        ) {
+            return;
+        }
+        event.preventDefault();
+        const next = new Set<number>();
+        for (let i = 0; i < queueRef.current.length; i++) next.add(i);
+        selectedRef.current = next;
+        lastIndexRef.current = next.size > 0 ? 0 : -1;
+        setSelectedIds(next);
     }, []);
 
     const handleClear = useCallback(() => {
         trackPlayer.reset();
     }, []);
+
+    const handleCreateSheet = useCallback(() => {
+        const songs = queue.filter((item) => !isRadioBrowserMedia(item));
+        if (songs.length === 0) return;
+        showModal('CreateSheetModal', { initMusicItems: songs });
+    }, [queue]);
 
     // ── Virtuoso: itemContent ──
     const itemContent = useCallback(
@@ -259,12 +369,14 @@ export default function QueueDrawer() {
                 item={item}
                 index={index}
                 isActive={index === activeIndex}
+                isSelected={selectedIds.has(index)}
                 onPlay={handlePlay}
+                onSelect={handleSelect}
                 onRemove={handleRemove}
                 onContextMenu={handleContextMenu}
             />
         ),
-        [activeIndex, handlePlay, handleRemove, handleContextMenu],
+        [activeIndex, selectedIds, handlePlay, handleSelect, handleRemove, handleContextMenu],
     );
 
     // ── Header（覆盖 Drawer 默认 header） ──
@@ -280,6 +392,15 @@ export default function QueueDrawer() {
                     )}
                 </div>
                 <div className="l-queue-drawer__header-right">
+                    {queue.some((item) => !isRadioBrowserMedia(item)) && (
+                        <button
+                            className="l-queue-drawer__clear-btn"
+                            onClick={handleCreateSheet}
+                            type="button"
+                        >
+                            {t('playlist.create_sheet')}
+                        </button>
+                    )}
                     {queue.length > 0 && (
                         <button
                             className="l-queue-drawer__clear-btn"
@@ -300,7 +421,7 @@ export default function QueueDrawer() {
                 </div>
             </div>
         ),
-        [queue.length, handleClear],
+        [queue, handleClear, handleCreateSheet, t],
     );
 
     return (
@@ -312,35 +433,47 @@ export default function QueueDrawer() {
             closeOnClickOutside
             className="l-queue-drawer"
         >
-            {/* Custom header — Drawer closable=false, 我们自己画 header */}
-            {header}
+            <div
+                ref={panelRef}
+                className="l-queue-drawer__panel"
+                tabIndex={-1}
+                onKeyDown={handlePanelKeyDown}
+            >
+                {/* Custom header — Drawer closable=false, 我们自己画 header */}
+                {header}
 
-            {/* Divider */}
-            <div className="l-queue-drawer__divider" />
+                {/* Divider */}
+                <div className="l-queue-drawer__divider" />
 
-            {/* Body */}
-            {queue.length === 0 ? (
-                <div className="l-queue-drawer__empty">
-                    <ListMusic size={48} strokeWidth={1.5} className="l-queue-drawer__empty-icon" />
-                    <div className="l-queue-drawer__empty-title">
-                        {t('playback.queue_empty_title')}
+                {/* Body */}
+                {queue.length === 0 ? (
+                    <div className="l-queue-drawer__empty">
+                        <ListMusic
+                            size={48}
+                            strokeWidth={1.5}
+                            className="l-queue-drawer__empty-icon"
+                        />
+                        <div className="l-queue-drawer__empty-title">
+                            {t('playback.queue_empty_title')}
+                        </div>
+                        <div className="l-queue-drawer__empty-desc">
+                            {t('playback.queue_empty_desc')}
+                        </div>
                     </div>
-                    <div className="l-queue-drawer__empty-desc">
-                        {t('playback.queue_empty_desc')}
-                    </div>
-                </div>
-            ) : (
-                <Virtuoso
-                    data={queue}
-                    initialTopMostItemIndex={initialTopMostItemIndex}
-                    fixedItemHeight={ITEM_HEIGHT}
-                    itemContent={itemContent}
-                    components={virtuosoComponents}
-                    className="l-queue-drawer__list"
-                    role="listbox"
-                    aria-label={t('playback.queue_list_label')}
-                />
-            )}
+                ) : (
+                    <Virtuoso
+                        data={queue}
+                        initialTopMostItemIndex={initialTopMostItemIndex}
+                        fixedItemHeight={ITEM_HEIGHT}
+                        itemContent={itemContent}
+                        components={virtuosoComponents}
+                        className="l-queue-drawer__list"
+                        role="listbox"
+                        aria-label={t('playback.queue_list_label')}
+                        aria-multiselectable="true"
+                    />
+                )}
+            </div>
         </Drawer>
     );
 }

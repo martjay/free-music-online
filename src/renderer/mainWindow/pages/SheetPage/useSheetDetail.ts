@@ -15,7 +15,8 @@ interface IOnlineSheetPage {
 /**
  * useSheetDetail — 远程歌单详情 hook
  *
- * 普通歌单按页加载。收藏歌单先把线上列表拉全：成功就覆盖本地，失败再用本地记录。
+ * 普通歌单先显示第一页，再在后台把后续页拉完，方便本地分页和搜索。
+ * 收藏歌单先把线上列表拉全：成功就覆盖本地，失败再用本地记录。
  */
 export function useSheetDetail(originalItem: IMusic.IMusicSheetItem) {
     const [sheetItem, setSheetItem] = useState<IMusic.IMusicSheetItem>(originalItem);
@@ -91,10 +92,15 @@ export function useSheetDetail(originalItem: IMusic.IMusicSheetItem) {
                     : [...listRef.current, ...result.musicList];
                 listRef.current = nextList;
                 setMusicList(nextList);
-                setIsEnd(result.isEnd);
+                const ended =
+                    result.isEnd || result.musicList.length === 0 || page >= MAX_SHEET_PAGES;
+                setIsEnd(ended);
                 setRequestStatus(RequestStatus.Done);
                 pageRef.current = page;
                 pendingRef.current = false;
+                if (!ended && stillCurrent(run, key)) {
+                    void fetchPage(sheetRef.current, page + 1, false);
+                }
             } catch (error) {
                 if (!stillCurrent(run, key)) return;
                 console.warn('[SheetPage] load music sheet failed:', error);
@@ -127,7 +133,8 @@ export function useSheetDetail(originalItem: IMusic.IMusicSheetItem) {
                         setSheetItem(nextSheet);
                     }
                     collected.push(...result.musicList);
-                    ended = result.isEnd || result.musicList.length === 0;
+                    ended =
+                        result.isEnd || result.musicList.length === 0 || page >= MAX_SHEET_PAGES;
                     if (ended) break;
                 }
                 if (!stillCurrent(run, key)) return;
@@ -179,11 +186,6 @@ export function useSheetDetail(originalItem: IMusic.IMusicSheetItem) {
         }
     }, [originalItem.platform, originalItem.id, fetchPage, syncStarredSheet]);
 
-    const loadMore = useCallback(() => {
-        if (isEnd || pendingRef.current) return;
-        void fetchPage(sheetRef.current, pageRef.current + 1, false);
-    }, [isEnd, fetchPage]);
-
     const retry = useCallback(() => {
         if (musicSheet.isSheetStarred(sheetRef.current)) {
             void syncStarredSheet(sheetRef.current);
@@ -193,5 +195,5 @@ export function useSheetDetail(originalItem: IMusic.IMusicSheetItem) {
         void fetchPage(sheetRef.current, isFirstPage ? 1 : pageRef.current + 1, isFirstPage);
     }, [fetchPage, syncStarredSheet]);
 
-    return { sheetItem, musicList, requestStatus, isEnd, loadMore, retry, syncStarredSheet };
+    return { sheetItem, musicList, requestStatus, isEnd, retry, syncStarredSheet };
 }

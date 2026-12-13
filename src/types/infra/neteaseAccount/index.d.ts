@@ -41,6 +41,7 @@ export interface INeteasePlaylist {
     id: string;
     name: string;
     creator: string;
+    description?: string;
     songCount?: number;
     artwork: string;
     /** 5 表示「我喜欢的音乐」 */
@@ -54,6 +55,10 @@ export interface INeteasePlaylistPage {
 
 export interface INeteasePlaylistDetail {
     title: string;
+    description?: string;
+    creator?: string;
+    artwork?: string;
+    songCount?: number;
     trackIds: string[];
 }
 

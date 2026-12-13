@@ -23,8 +23,10 @@ export interface SongToolbarProps {
     playAllLabel?: string;
     /** 是否隐藏「播放全部」按钮 @default false */
     hidePlayAll?: boolean;
-    /** 禁用所有操作按钮（播放全部、插槽按钮、搜索框） @default false */
+    /** 禁用播放全部、插槽按钮和搜索框 @default false */
     disabled?: boolean;
+    /** 只禁用「播放全部」，搜索和收藏仍可用 */
+    playDisabled?: boolean;
     /** 操作按钮插槽（插入到「播放全部」右侧） */
     children?: ReactNode;
     /** 额外 className */
@@ -54,6 +56,7 @@ export function SongToolbar({
     playAllLabel,
     hidePlayAll = false,
     disabled = false,
+    playDisabled = false,
     children,
     className,
 }: SongToolbarProps) {
@@ -69,7 +72,7 @@ export function SongToolbar({
                         size="md"
                         icon={<Play size={16} fill="currentColor" />}
                         onClick={onPlayAll}
-                        disabled={disabled}
+                        disabled={disabled || playDisabled}
                     >
                         {resolvedPlayAllLabel}
                     </Button>

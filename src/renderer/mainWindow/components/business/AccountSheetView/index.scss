@@ -1,0 +1,29 @@
+.account-sheet {
+    &__back {
+        margin-bottom: var(--space-3);
+    }
+
+    &__toolbar {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        margin-top: var(--space-2);
+        background: var(--color-bg-base);
+    }
+}
+
+html.is-mobile-app .account-sheet {
+    .music-sheet-header {
+        align-items: flex-start;
+    }
+
+    .account-sheet__toolbar .song-toolbar,
+    .account-sheet__toolbar .song-toolbar__left {
+        flex-wrap: wrap;
+    }
+
+    .account-sheet__toolbar .song-toolbar__right,
+    .account-sheet__toolbar .song-toolbar__search {
+        width: 100%;
+    }
+}

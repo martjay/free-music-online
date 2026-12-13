@@ -16,9 +16,7 @@ import {
     RotateCw,
     LogOut,
     LogIn,
-    FolderPlus,
     ListMusic,
-    ArrowLeft,
     Heart,
 } from 'lucide-react';
 import { RequestStatus } from '@common/constant';
@@ -40,6 +38,7 @@ import { StatusPlaceholder } from '../../components/ui/StatusPlaceholder';
 import { showContextMenu } from '../../components/ui/ContextMenu/contextMenuManager';
 import { showModal } from '../../components/ui/Modal/modalManager';
 import { showToast } from '../../components/ui/Toast';
+import { AccountSheetView } from '../../components/business/AccountSheetView';
 import './index.scss';
 
 type TabKey = 'likes' | 'radar' | 'daily' | 'fm' | 'playlists';
@@ -819,7 +818,8 @@ function PlaylistSongs({ playlist, onBack }: { playlist: INeteasePlaylist; onBac
     const [searchValue, setSearchValue] = useState('');
     const deferredSearch = useDeferredValue(searchValue);
     const [songs, setSongs] = useState<IMusic.IMusicItem[]>([]);
-    const [total, setTotal] = useState(0);
+    const [total, setTotal] = useState(playlist.songCount ?? 0);
+    const [detail, setDetail] = useState<INeteasePlaylist>(playlist);
     const [status, setStatus] = useState(RequestStatus.Pending);
     const [reloadKey, setReloadKey] = useState(0);
 
@@ -827,11 +827,20 @@ function PlaylistSongs({ playlist, onBack }: { playlist: INeteasePlaylist; onBac
         let cancelled = false;
         setStatus(RequestStatus.Pending);
         setSongs([]);
-        setTotal(0);
+        setDetail(playlist);
+        setTotal(playlist.songCount ?? 0);
         void (async () => {
-            const detail = await neteaseAccount.getPlaylistDetail(playlist.id);
+            const loaded = await neteaseAccount.getPlaylistDetail(playlist.id);
             if (cancelled) return;
-            const ids = detail.trackIds;
+            setDetail((current) => ({
+                ...current,
+                name: loaded.title || current.name,
+                description: loaded.description || current.description,
+                creator: loaded.creator || current.creator,
+                artwork: loaded.artwork || current.artwork,
+                songCount: loaded.songCount ?? current.songCount,
+            }));
+            const ids = loaded.trackIds;
             setTotal(ids.length);
             const chunks: string[][] = [];
             for (let index = 0; index < ids.length; index += NETEASE_PLAYLIST_PAGE_SIZE) {
@@ -884,69 +893,42 @@ function PlaylistSongs({ playlist, onBack }: { playlist: INeteasePlaylist; onBac
         );
     }, []);
 
+    const sheet = useMemo<IMusic.IMusicSheetItem>(
+        () => ({
+            platform: 'wy',
+            id: detail.id,
+            title: detail.name,
+            artist: detail.creator,
+            artwork: detail.artwork,
+            description: detail.description,
+            worksNum: total || detail.songCount || songs.length,
+        }),
+        [detail, songs.length, total],
+    );
+    const playQueue = deferredSearch.trim() ? visibleSongs : songs;
+
     return (
-        <>
-            {onBack ? (
-                <div className="p-netease-recommend__back">
-                    <Button
-                        variant="ghost"
-                        size="sm"
-                        icon={<ArrowLeft size={16} />}
-                        onClick={onBack}
-                    >
-                        {t('netease.back_to_playlists')}
-                    </Button>
-                </div>
-            ) : null}
-            <div className="p-netease-recommend__toolbar">
-                <SongToolbar
-                    searchPlaceholder={t('playlist.sheet_search_placeholder')}
-                    searchValue={searchValue}
-                    onSearchChange={setSearchValue}
-                    onPlayAll={() => {
-                        const queue = deferredSearch.trim() ? visibleSongs : songs;
-                        if (queue.length) trackPlayer.playMusicWithReplaceQueue(queue);
-                    }}
-                    disabled={!ready || songs.length === 0}
-                >
-                    <span className="p-netease-recommend__count">
-                        {onBack ? playlist.name : t('netease.likes')}
-                        {' · '}
-                        {ready
-                            ? t('netease.total_count', { count: visibleSongs.length })
-                            : t('netease.loading_progress', { loaded: songs.length, total })}
-                    </span>
-                </SongToolbar>
-                <ListPagerBar
-                    page={songWindow.page}
-                    pageCount={songWindow.pageCount}
-                    onChange={songWindow.setPage}
-                />
-            </div>
-            {status === RequestStatus.Error && songs.length === 0 ? (
-                <StatusPlaceholder
-                    status={RequestStatus.Error}
-                    onRetry={() => setReloadKey((value) => value + 1)}
-                />
-            ) : status === RequestStatus.Pending && songs.length === 0 ? (
-                <StatusPlaceholder status={RequestStatus.Pending} />
-            ) : (
-                <SongTable
-                    data={songWindow.slice}
-                    indexOffset={songWindow.page * SONG_VIEW_PAGE}
-                    playQueue={deferredSearch.trim() ? visibleSongs : songs}
-                    requestStatus={RequestStatus.Done}
-                    onRetry={() => setReloadKey((value) => value + 1)}
-                    enableSelection
-                    statusColumn={(item) => (
-                        <>
-                            <FavoriteButton musicItem={item} size="sm" />
-                            <DownloadButton musicItem={item} size="sm" />
-                        </>
-                    )}
-                    onRowContextMenu={onSongMenu}
-                />
-            )}
-        </>
+        <AccountSheetView
+            sheet={sheet}
+            onBack={onBack}
+            backLabel={t('netease.back_to_playlists')}
+            songs={songs}
+            pageSongs={songWindow.slice}
+            page={songWindow.page}
+            pageCount={songWindow.pageCount}
+            pageSize={SONG_VIEW_PAGE}
+            onPageChange={songWindow.setPage}
+            searchValue={searchValue}
+            onSearchChange={setSearchValue}
+            onPlayAll={() => {
+                if (playQueue.length) trackPlayer.playMusicWithReplaceQueue(playQueue);
+            }}
+            songsReady={ready}
+            status={status}
+            onRetry={() => setReloadKey((value) => value + 1)}
+            emptyTitle={t('netease.likes_empty')}
+            playQueue={playQueue}
+            onRowContextMenu={onSongMenu}
+        />
     );
 }
