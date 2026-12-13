@@ -643,6 +643,11 @@ html.is-mobile-app {
     .context-menu {
         max-width: calc(100vw - 16px);
         max-height: calc(100dvh - 16px);
+        // 半透明磨砂在安卓 WebView 里点不中，触摸会落到下面的筛选条上。
+        background: #1e1e1e;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        touch-action: manipulation;
     }
 
     .context-menu__item {
