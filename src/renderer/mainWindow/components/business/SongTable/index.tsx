@@ -180,6 +180,16 @@ export interface SongTableProps {
     hideColumns?: HideableColumn[];
     /** 序号列表头。搜索结果也保留 # */
     showIndexHeader?: boolean;
+    /**
+     * 序号起点偏移。分页时传入当前页之前的条数，
+     * 第二页就从 51 而不是 1 开始。
+     */
+    indexOffset?: number;
+    /**
+     * 双击「替换队列播放」时使用的完整列表。
+     * 表格本身只渲染当前页时，播放仍从整份歌单里定位被点的那一首。
+     */
+    playQueue?: readonly IMusic.IMusicItemBase[];
 
     /**
      * 列宽存在本地的键。标题、歌手、专辑、时长、来源都可以拖右边缘改宽度。
@@ -392,6 +402,8 @@ export function SongTable({
     showActiveIndicator = true,
     hideColumns = appConfig.getConfigByKey('normal.musicListHideColumns'),
     showIndexHeader = true,
+    indexOffset = 0,
+    playQueue,
     columnLayoutKey = 'song-table-columns:v1',
     defaultColumnWidths,
     extraColumns,
@@ -482,6 +494,8 @@ export function SongTable({
     externalOnRowDoubleClickRef.current = externalOnRowDoubleClick;
     const doubleClickBehaviorRef = useRef(doubleClickBehavior);
     doubleClickBehaviorRef.current = doubleClickBehavior;
+    const playQueueRef = useRef(playQueue);
+    playQueueRef.current = playQueue;
     const handleRowContextMenuRef = useRef<typeof handleRowContextMenu>(null!);
 
     // ── statusColumn ref（避免 memo/callback 依赖函数引用频繁重建） ──
@@ -523,7 +537,7 @@ export function SongTable({
                 width: 40,
                 align: 'center',
                 cellClassName: 'song-table__cell--index',
-                render: (_item, index) => index + 1,
+                render: (_item, index) => indexOffset + index + 1,
             });
         }
 
@@ -619,7 +633,7 @@ export function SongTable({
         }
 
         return cols;
-    }, [hideSet, t, defaultColumnWidths, extraColumns, showIndexHeader, mobileLayout]);
+    }, [hideSet, t, defaultColumnWidths, extraColumns, showIndexHeader, indexOffset, mobileLayout]);
 
     // ── colgroup（控制列宽） ──
     const colGroup = useMemo(
@@ -973,9 +987,13 @@ export function SongTable({
                         doubleClickBehaviorRef.current ??
                         appConfig.getConfigByKey('playMusic.clickMusicList');
                     if (behavior === 'replace') {
-                        trackPlayer.playMusicWithReplaceQueue(dataRef.current, {
-                            startItem: item,
-                        });
+                        const queued = playQueueRef.current;
+                        trackPlayer.playMusicWithReplaceQueue(
+                            queued && queued.length > 0
+                                ? (queued as IMusic.IMusicItem[])
+                                : dataRef.current,
+                            { startItem: item },
+                        );
                     } else {
                         trackPlayer.playMusic(item as IMusic.IMusicItem);
                     }

@@ -6,6 +6,8 @@ import type {
     INeteaseMediaSource,
     INeteaseLyricResult,
     INeteaseRadarResult,
+    INeteasePlaylistPage,
+    INeteasePlaylistDetail,
 } from '@appTypes/infra/neteaseAccount';
 
 /**
@@ -66,6 +68,24 @@ class NeteaseAccountRenderer {
         const bridge = neteaseBridge();
         if (!bridge) return { songs: [] };
         return bridge.getPrivateRadarSongs();
+    }
+
+    public async getUserPlaylists(offset: number): Promise<INeteasePlaylistPage> {
+        const bridge = neteaseBridge();
+        if (!bridge) return { items: [], nextOffset: null };
+        return bridge.getUserPlaylists(offset);
+    }
+
+    public async getPlaylistDetail(playlistId: string): Promise<INeteasePlaylistDetail> {
+        const bridge = neteaseBridge();
+        if (!bridge) return { title: '', trackIds: [] };
+        return bridge.getPlaylistDetail(playlistId);
+    }
+
+    public async getPlaylistSongs(ids: string[]): Promise<IMusic.IMusicItem[]> {
+        const bridge = neteaseBridge();
+        if (!bridge) return [];
+        return bridge.getPlaylistSongs(ids);
     }
 
     public async getMusicUrl(

@@ -10,6 +10,9 @@ import type {
     INeteaseMediaSource,
     INeteaseLyricResult,
     INeteaseRadarResult,
+    INeteasePlaylist,
+    INeteasePlaylistDetail,
+    INeteasePlaylistPage,
 } from '@appTypes/infra/neteaseAccount';
 
 export const NETEASE_ORIGIN = 'https://music.163.com';
@@ -51,9 +54,9 @@ const NETEASE_LEVEL_TO_APP: Record<string, IMusic.IQualityKey> = {
 };
 
 const PROFILE_CACHE_TTL = 30_000;
-const SONG_DETAIL_BATCH = 500;
-const RADAR_BACKFILL_LIMIT = 1000;
 const RADAR_PLAYLIST_NAME = '私人雷达';
+/** 歌单列表和歌单曲目都按这个数量翻页，避免详情接口把长列表截成一屏。 */
+export const NETEASE_PLAYLIST_PAGE_SIZE = 50;
 
 type RawSong = Record<string, any>;
 
@@ -64,6 +67,40 @@ interface RawPlaylistBrief {
     description?: string;
     picUrl?: string;
     coverImgUrl?: string;
+    creator?: { nickname?: string };
+    trackCount?: number;
+    /** 5 是「我喜欢的音乐」 */
+    specialType?: number;
+}
+
+type RawPlaylistDetail = RawPlaylistBrief & {
+    tracks?: RawSong[];
+    trackIds?: Array<{ id?: string | number }>;
+};
+
+function positiveId(value: unknown): string | undefined {
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);
+    if (typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value)) return value;
+    return undefined;
+}
+
+function completePlaylist(raw: RawPlaylistBrief): INeteasePlaylist {
+    const id = positiveId(raw?.id);
+    if (!id) throw new Error('网易云歌单数据不完整');
+    return {
+        id,
+        name: raw.name?.trim() || '未命名歌单',
+        creator: raw.creator?.nickname ?? '',
+        songCount:
+            Number.isSafeInteger(raw.trackCount) && (raw.trackCount ?? 0) >= 0
+                ? raw.trackCount
+                : undefined,
+        artwork: normalizeUrl(raw.coverImgUrl),
+        specialType:
+            Number.isSafeInteger(raw.specialType) && (raw.specialType ?? 0) >= 0
+                ? raw.specialType
+                : undefined,
+    };
 }
 
 function normalizeUrl(url?: string): string {
@@ -173,28 +210,6 @@ export function createNeteaseCore(transport: INeteaseTransport) {
         return cachedProfile;
     }
 
-    async function getSongsDetail(ids: string[]): Promise<IMusic.IMusicItem[]> {
-        const songs: IMusic.IMusicItem[] = [];
-        for (let i = 0; i < ids.length; i += SONG_DETAIL_BATCH) {
-            const batch = ids.slice(i, i + SONG_DETAIL_BATCH).map(Number);
-            try {
-                const result = await weapi<{ code?: number; songs?: RawSong[] }>(
-                    '/weapi/v3/song/detail',
-                    {
-                        c: JSON.stringify(batch.map((id) => ({ id }))),
-                        ids: JSON.stringify(batch),
-                    },
-                );
-                if (result.code === 200 && Array.isArray(result.songs)) {
-                    songs.push(...result.songs.map(mapSong));
-                }
-            } catch {
-                // 单批失败不影响已取到的结果
-            }
-        }
-        return songs;
-    }
-
     async function getDailyRecommendSongs(): Promise<IMusic.IMusicItem[]> {
         const result = await weapi<{ code?: number; data?: { dailySongs?: RawSong[] } }>(
             '/weapi/v3/discovery/recommend/songs',
@@ -257,39 +272,30 @@ export function createNeteaseCore(transport: INeteaseTransport) {
             }
         }
 
-        // 3. 拉取雷达歌单详情
+        // 3. 拉取雷达歌单。n 必须为 1：n 过大时整段响应被截断，trackIds 只剩大约 35 首。
         if (radar?.id) {
             const playlistId = String(radar.id);
-            const detail = await weapi<{
-                code?: number;
-                playlist?: RawPlaylistBrief & {
-                    tracks?: RawSong[];
-                    trackIds?: Array<{ id?: string | number }>;
-                };
-            }>('/weapi/v6/playlist/detail', { id: playlistId, n: 1000, s: 8 });
-
-            if (detail.code === 200 && detail.playlist) {
-                const pl = detail.playlist;
-                const songs = (pl.tracks ?? []).map(mapSong);
-
-                // tracks 可能被截断，trackIds 才是完整列表：按 id 补查缺失的歌曲
-                const loaded = new Set(songs.map((s) => String(s.id)));
-                const allIds = (pl.trackIds ?? []).map((t) => String(t.id ?? '')).filter(Boolean);
-                const missing = allIds
-                    .filter((id) => !loaded.has(id))
-                    .slice(0, Math.max(0, RADAR_BACKFILL_LIMIT - songs.length));
-                if (missing.length > 0) {
-                    songs.push(...(await getSongsDetail(missing)));
+            const playlist = await readPlaylist(playlistId, 1);
+            const trackIds = (playlist.trackIds ?? [])
+                .map((row) => positiveId(row?.id))
+                .filter((id): id is string => Boolean(id));
+            const firstIds = trackIds.slice(0, NETEASE_PLAYLIST_PAGE_SIZE);
+            let songs: IMusic.IMusicItem[] = [];
+            if (firstIds.length > 0) {
+                try {
+                    songs = await getPlaylistSongs(firstIds);
+                } catch {
+                    songs = [];
                 }
-
-                return {
-                    playlistId,
-                    title: pl.name || radar.name,
-                    description: pl.description || radar.copywriter || radar.description,
-                    artwork: normalizeUrl(pl.coverImgUrl || radar.picUrl || radar.coverImgUrl),
-                    songs,
-                };
             }
+            return {
+                playlistId,
+                title: playlist.name || radar.name,
+                description: playlist.description || radar.copywriter || radar.description,
+                artwork: normalizeUrl(playlist.coverImgUrl || radar.picUrl || radar.coverImgUrl),
+                trackIds,
+                songs,
+            };
         }
 
         // 兜底：账号没有私人雷达歌单时用每日推荐代替，标题与说明由渲染层按语言显示
@@ -297,6 +303,84 @@ export function createNeteaseCore(transport: INeteaseTransport) {
             isFallback: true,
             songs: await getDailyRecommendSongs(),
         };
+    }
+
+    async function getUserPlaylists(offset: number): Promise<INeteasePlaylistPage> {
+        if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100_000) {
+            throw new Error('无效的网易云歌单页码');
+        }
+        const profile = await getProfile();
+        if (!profile?.userId) throw new Error('网易云账号已退出');
+        const result = await weapi<{
+            code?: number;
+            playlist?: RawPlaylistBrief[];
+            more?: boolean;
+        }>('/weapi/user/playlist', {
+            uid: profile.userId,
+            offset,
+            limit: NETEASE_PLAYLIST_PAGE_SIZE,
+            includeVideo: false,
+        });
+        if (result.code !== 200 || !Array.isArray(result.playlist)) {
+            throw new Error('网易云歌单数据不完整');
+        }
+        const entries = result.playlist.map(completePlaylist);
+        return {
+            items: Array.from(new Map(entries.map((item) => [item.id, item])).values()),
+            nextOffset: result.more ? offset + NETEASE_PLAYLIST_PAGE_SIZE : null,
+        };
+    }
+
+    async function readPlaylist(playlistId: string, count: number): Promise<RawPlaylistDetail> {
+        if (!positiveId(playlistId)) throw new Error('无效的网易云歌单');
+        const result = await weapi<{ code?: number; playlist?: RawPlaylistDetail }>(
+            '/weapi/v6/playlist/detail',
+            { id: playlistId, n: count, s: 0 },
+        );
+        if (
+            result.code !== 200 ||
+            positiveId(result.playlist?.id) !== playlistId ||
+            !result.playlist
+        ) {
+            throw new Error('网易云歌单数据不完整');
+        }
+        return result.playlist;
+    }
+
+    async function getPlaylistDetail(playlistId: string): Promise<INeteasePlaylistDetail> {
+        // n 取 1：tracks 只留一首，trackIds 仍是完整曲目。n 过大时响应会被截断，列表就只剩几十首。
+        const playlist = await readPlaylist(playlistId, 1);
+        if (!Array.isArray(playlist.trackIds)) throw new Error('网易云歌单曲目数据不完整');
+        const trackIds = playlist.trackIds.map((row) => {
+            const id = positiveId(row?.id);
+            if (!id) throw new Error('网易云歌单曲目数据不完整');
+            return id;
+        });
+        return { title: playlist.name?.trim() ?? '', trackIds };
+    }
+
+    async function getPlaylistSongs(ids: string[]): Promise<IMusic.IMusicItem[]> {
+        if (ids.length > NETEASE_PLAYLIST_PAGE_SIZE || ids.some((id) => !positiveId(id))) {
+            throw new Error('无效的网易云歌曲清单');
+        }
+        if (ids.length === 0) return [];
+        const uniqueIds = [...new Set(ids)];
+        const result = await weapi<{ code?: number; songs?: RawSong[] }>('/weapi/v3/song/detail', {
+            c: `[${uniqueIds.map((id) => `{"id":${id}}`).join(',')}]`,
+            ids: `[${uniqueIds.join(',')}]`,
+        });
+        if (result.code !== 200 || !Array.isArray(result.songs)) {
+            throw new Error('网易云歌单曲目数据不完整');
+        }
+        const songs = new Map(
+            result.songs
+                .filter((row) => positiveId(row?.id))
+                .map((row) => [String(row.id), mapSong(row)]),
+        );
+        return ids.flatMap((id) => {
+            const song = songs.get(id);
+            return song ? [song] : [];
+        });
     }
 
     async function getMusicUrl(
@@ -372,6 +456,9 @@ export function createNeteaseCore(transport: INeteaseTransport) {
         getDailyRecommendSongs,
         getPrivateFmSongs,
         getPrivateRadarSongs,
+        getUserPlaylists,
+        getPlaylistDetail,
+        getPlaylistSongs,
         getMusicUrl,
         getLyric,
         clearCache,

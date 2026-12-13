@@ -143,8 +143,114 @@
     }
 }
 
+.p-radio-explorer__catalog {
+    display: flex;
+    gap: 6px;
+    margin-top: 6px;
+
+    button {
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: transparent;
+        color: rgba(255, 255, 255, 0.72);
+        border-radius: 999px;
+        padding: 2px 10px;
+        font-size: 12px;
+        cursor: pointer;
+    }
+
+    button.is-active {
+        color: #ffffff;
+        background: rgba(255, 255, 255, 0.12);
+    }
+}
+
+.p-radio-explorer__domestic {
+    position: absolute;
+    z-index: 3;
+    top: 76px;
+    right: 16px;
+    bottom: 220px;
+    left: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+    padding: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 16px;
+    background: rgba(7, 16, 15, 0.94);
+}
+
+.p-radio-explorer__domestic-chips {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    flex-shrink: 0;
+
+    button {
+        flex: 0 0 auto;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: transparent;
+        color: rgba(255, 255, 255, 0.72);
+        border-radius: 999px;
+        padding: 6px 12px;
+        font-size: 13px;
+        cursor: pointer;
+    }
+
+    button.is-active {
+        color: #07100f;
+        background: #38d6a2;
+        border-color: transparent;
+    }
+}
+
+.p-radio-explorer__domestic-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 0;
+    overflow: auto;
+}
+
+.p-radio-explorer__domestic-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    min-height: 48px;
+    padding: 10px 12px;
+    border: 0;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.04);
+    color: #ffffff;
+    text-align: left;
+    cursor: pointer;
+
+    small {
+        flex-shrink: 0;
+        color: rgba(255, 255, 255, 0.62);
+        font-size: 12px;
+    }
+
+    &.is-playing,
+    &.is-active {
+        background: rgba(56, 214, 162, 0.16);
+    }
+}
+
+.p-radio-explorer--mobile .p-radio-explorer__domestic {
+    top: 108px;
+    right: 8px;
+    bottom: 196px;
+    left: 8px;
+    padding: 8px;
+}
+
 .p-radio-explorer__brand {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 12px;
 
@@ -1516,6 +1622,15 @@
 
     .p-radio-explorer__station-hud {
         display: none;
+    }
+
+    &.is-domestic .p-radio-explorer__station-hud {
+        display: block;
+        left: 12px;
+        right: 12px;
+        bottom: 12px;
+        width: auto;
+        z-index: 8;
     }
 
     .p-radio-explorer__volume-ctrl {

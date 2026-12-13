@@ -8,6 +8,7 @@ import ToplistPage from './pages/ToplistPage';
 import ToplistDetailPage from './pages/ToplistDetailPage';
 import RecommendSheetsPage from './pages/RecommendSheetsPage';
 import NeteaseRecommendPage from './pages/NeteaseRecommendPage';
+import QqMusicPage from './pages/QqMusicPage';
 import LocalSheetPage from './pages/LocalSheetPage';
 import LibraryPage from './pages/LibraryPage';
 import SheetPage from './pages/SheetPage';
@@ -54,6 +55,10 @@ const router = createHashRouter([
             {
                 path: RoutePaths.NeteaseRecommend,
                 Component: NeteaseRecommendPage,
+            },
+            {
+                path: RoutePaths.QqMusic,
+                Component: QqMusicPage,
             },
             {
                 path: RoutePaths.Radio,

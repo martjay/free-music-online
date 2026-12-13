@@ -1,7 +1,9 @@
 {
-    "version": "1.0.90",
+    "version": "1.0.91",
     "changeLog": [
-        "安卓端一键更新改为下载安装包，并打开系统安装界面"
+        "网易云和 QQ 音乐的我喜欢、歌单支持分页和搜索，播放全部覆盖整张列表",
+        "QQ 音乐登录后显示昵称、头像和账号，并可查看猜你喜欢",
+        "电台增加国内电台分类，播放状态与底部播放器同步"
     ],
     "download": [
         "https://github.com/martjay/free-music-online/releases/latest"

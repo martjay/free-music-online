@@ -20,6 +20,7 @@ import {
     FlaskConical,
     PictureInPicture2,
     Podcast,
+    Music2,
     Import as ImportIcon,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -122,6 +123,13 @@ export default function Sidebar() {
                         route={RoutePaths.NeteaseRecommend}
                         icon={Radio}
                         text={t('netease.nav_title')}
+                        activeSegment={activeSegment}
+                        navigate={navigate}
+                    />
+                    <NavItem
+                        route={RoutePaths.QqMusic}
+                        icon={Music2}
+                        text={t('qq.nav_title')}
                         activeSegment={activeSegment}
                         navigate={navigate}
                     />

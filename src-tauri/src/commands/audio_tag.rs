@@ -39,54 +39,96 @@ pub async fn write_audio_meta(
         .map_err(|e| e.to_string())?
 }
 
-async fn download_cover(url: &str) -> Result<(Vec<u8>, MimeType), String> {
-    let client = reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
-        .redirect(reqwest::redirect::Policy::limited(5))
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+const MAX_COVER_BYTES: usize = 10 * 1024 * 1024;
 
-    let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+fn cover_referer(url: &reqwest::Url) -> Option<&'static str> {
+    let host = url.host_str()?;
+    let belongs_to =
+        |domain: &str| host.eq_ignore_ascii_case(domain) || host.ends_with(&format!(".{domain}"));
+    if belongs_to("163.com") || belongs_to("126.net") {
+        Some("https://music.163.com/")
+    } else if belongs_to("qq.com") || belongs_to("qpic.cn") || belongs_to("gtimg.cn") {
+        Some("https://y.qq.com/")
+    } else if belongs_to("kuwo.cn") || belongs_to("kuwo.com") {
+        Some("https://www.kuwo.cn/")
+    } else if belongs_to("kugou.com") {
+        Some("https://www.kugou.com/")
+    } else if belongs_to("migu.cn") || belongs_to("cmvideo.cn") {
+        Some("https://music.migu.cn/")
+    } else {
+        None
+    }
+}
+
+async fn download_cover(url: &str) -> Result<(Vec<u8>, MimeType), String> {
+    let url = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
+    if url.scheme() != "https" && url.scheme() != "http" {
+        return Err("封面地址无效".to_string());
+    }
+    let detected = super::http_proxy::detect_system_proxy();
+    let proxy = super::http_proxy::parse_outbound_proxy(detected.as_deref())?;
+    let client = super::http_proxy::apply_async_proxy(
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .timeout(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(8)),
+        proxy,
+    )
+    .build()
+    .map_err(|e| e.to_string())?;
+
+    let mut request = client
+        .get(url.clone())
+        .header(
+            reqwest::header::USER_AGENT,
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        )
+        .header(reqwest::header::ACCEPT, "image/*");
+    if let Some(referer) = cover_referer(&url) {
+        request = request.header(reqwest::header::REFERER, referer);
+    }
+    let mut resp = request.send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status().as_u16()));
     }
-    let content_type = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
-    if bytes.is_empty() {
-        return Err("封面内容为空".to_string());
+    if let Some(len) = resp.content_length() {
+        if len > MAX_COVER_BYTES as u64 {
+            return Err("封面超过 10 MiB 限制".to_string());
+        }
     }
-    let mime = guess_mime(&content_type, url, &bytes);
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if bytes.len() + chunk.len() > MAX_COVER_BYTES {
+            return Err("封面超过 10 MiB 限制".to_string());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let mime = cover_mime(&bytes)?;
     Ok((bytes, mime))
 }
 
-/// 推断封面 MIME：优先 Content-Type，其次魔数嗅探，最后按 URL 后缀兜底为 JPEG
-fn guess_mime(content_type: &str, url: &str, bytes: &[u8]) -> MimeType {
-    let ct = content_type
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_lowercase();
-    if ct.starts_with("image/") {
-        return MimeType::from_str(&ct);
+/// MIME 只认图片魔数。响应头或后缀不能证明下载到的是图片。
+fn cover_mime(bytes: &[u8]) -> Result<MimeType, String> {
+    if bytes.is_empty() {
+        return Err("封面内容为空".to_string());
     }
-    if bytes.starts_with(&[0xFF, 0xD8]) {
-        return MimeType::Jpeg;
+    if bytes.len() > 3 && bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Ok(MimeType::Jpeg);
     }
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return MimeType::Png;
+    if bytes.len() > 8 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Ok(MimeType::Png);
     }
-    let path_part = url.split('?').next().unwrap_or("").to_lowercase();
-    if path_part.ends_with(".png") {
-        return MimeType::Png;
+    if bytes.len() > 6 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        return Ok(MimeType::Gif);
     }
-    MimeType::Jpeg
+    if bytes.len() > 16
+        && bytes.starts_with(b"RIFF")
+        && &bytes[8..12] == b"WEBP"
+        && matches!(&bytes[12..16], b"VP8 " | b"VP8L" | b"VP8X")
+    {
+        return Ok(MimeType::from_str("image/webp"));
+    }
+    Err("封面不是支持的图片内容".to_string())
 }
 
 fn write_tags(

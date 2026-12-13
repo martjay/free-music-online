@@ -1,5 +1,7 @@
 mod commands;
 
+#[cfg(desktop)]
+use commands::tray_menu::{on_tray_menu_blur, show_tray_menu};
 use commands::{
     app_config::{self, app_config_reset, app_config_set, app_config_sync},
     audio_tag::*,
@@ -16,16 +18,15 @@ use commands::{
     },
     netease::*,
     open_api::*,
+    qq::*,
     system_util::*,
     taskbar_toolbar::*,
     tray_menu::tray_menu_click,
     webdav::*,
 };
 #[cfg(desktop)]
-use commands::tray_menu::{on_tray_menu_blur, show_tray_menu};
-use tauri::{AppHandle, Manager, WindowEvent};
-#[cfg(desktop)]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, WindowEvent};
 
 /// 从配置文件读取关闭行为。
 fn read_close_behavior() -> String {
@@ -61,6 +62,7 @@ pub fn run() {
         .manage(ForwarderLocalTokenState::new())
         .manage(DownloadCancelState::default())
         .manage(LyricWindowState::default())
+        .manage(commands::qq::QqState::default())
         .invoke_handler(tauri::generate_handler![
             // Global Context
             global_context_get,
@@ -138,6 +140,14 @@ pub fn run() {
             netease_session,
             netease_request,
             netease_logout,
+            qq_login_open,
+            qq_login_wait,
+            qq_login_close,
+            qq_session,
+            qq_logout,
+            qq_recommendations,
+            qq_playlists,
+            qq_playlist_songs,
             // Open API
             open_api_start,
             open_api_set_status,

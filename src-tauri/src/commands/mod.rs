@@ -10,6 +10,7 @@ pub mod local_meta;
 pub mod lyric_window;
 pub mod netease;
 pub mod open_api;
+pub mod qq;
 pub mod stream_cache;
 pub mod system_util;
 pub mod taskbar_toolbar;

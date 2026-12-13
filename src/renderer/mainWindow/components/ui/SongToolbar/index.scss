@@ -12,6 +12,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
     padding: 12px 0;
     margin-bottom: 4px;
 
@@ -19,7 +21,10 @@
     &__left {
         display: flex;
         align-items: center;
+        flex: 1 1 280px;
+        flex-wrap: wrap;
         gap: 8px;
+        min-width: 0;
     }
 
     // ── 右侧搜索 ──
@@ -28,7 +33,7 @@
     }
 
     &__search {
-        width: 280px;
+        width: min(280px, 100%);
     }
 
     // ── 禁用状态 ──

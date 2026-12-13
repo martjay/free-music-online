@@ -32,7 +32,29 @@ export interface INeteaseRadarResult {
     artwork?: string;
     /** 未找到私人雷达歌单，songs 为每日推荐 */
     isFallback?: boolean;
+    /** 完整曲目编号。songs 只是第一页，其余按这个列表继续取。 */
+    trackIds?: string[];
     songs: IMusic.IMusicItem[];
+}
+
+export interface INeteasePlaylist {
+    id: string;
+    name: string;
+    creator: string;
+    songCount?: number;
+    artwork: string;
+    /** 5 表示「我喜欢的音乐」 */
+    specialType?: number;
+}
+
+export interface INeteasePlaylistPage {
+    items: INeteasePlaylist[];
+    nextOffset: number | null;
+}
+
+export interface INeteasePlaylistDetail {
+    title: string;
+    trackIds: string[];
 }
 
 /** 网易云账号渲染层接口 */
@@ -47,6 +69,9 @@ export interface INeteaseAccountBridge {
     getDailyRecommendSongs(): Promise<IMusic.IMusicItem[]>;
     getPrivateFmSongs(): Promise<IMusic.IMusicItem[]>;
     getPrivateRadarSongs(): Promise<INeteaseRadarResult>;
+    getUserPlaylists(offset: number): Promise<INeteasePlaylistPage>;
+    getPlaylistDetail(playlistId: string): Promise<INeteasePlaylistDetail>;
+    getPlaylistSongs(ids: string[]): Promise<IMusic.IMusicItem[]>;
     getMusicUrl(songId: string, quality?: IMusic.IQualityKey): Promise<INeteaseMediaSource | null>;
     getLyric(songId: string): Promise<INeteaseLyricResult | null>;
     onStatusChanged(callback: (status: INeteaseAccountStatus) => void): () => void;

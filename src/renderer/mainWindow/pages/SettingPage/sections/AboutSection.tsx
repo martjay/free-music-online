@@ -14,6 +14,7 @@ const GITHUB_MAINTAINER = 'https://github.com/martjay';
 const GITHUB_ISSUES = 'https://github.com/martjay/free-music-online/issues';
 const ORIGINAL_AUTHOR_URL = 'https://github.com/raclen';
 const ORIGINAL_PROJECT_URL = 'https://github.com/raclen/AnhePlayer';
+const ORIGINAL_DESKTOP_URL = 'https://github.com/raclen/AnhePlayer-Desktop';
 const LICENSE_URL = `${GITHUB_REPO}/blob/main/LICENSE`;
 
 const SOCIAL_LINKS_DATA: {
@@ -98,6 +99,11 @@ export function AboutSection() {
                         label={t('settings.about.original_project_label')}
                         text="AnhePlayer"
                         url={ORIGINAL_PROJECT_URL}
+                    />
+                    <LinkRow
+                        label={t('settings.about.desktop_project_label')}
+                        text="AnhePlayer Desktop"
+                        url={ORIGINAL_DESKTOP_URL}
                     />
                     <LinkRow
                         label={t('settings.about.maintainer_label')}

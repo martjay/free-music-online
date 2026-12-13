@@ -10,6 +10,7 @@ import './index.scss';
 const DISCOVER_ROUTES = new Set<string>([
     RoutePaths.RecommendSheets,
     RoutePaths.NeteaseRecommend,
+    RoutePaths.QqMusic,
     RoutePaths.Search,
 ]);
 

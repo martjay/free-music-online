@@ -145,6 +145,9 @@ export function registerNeteaseAccountBridge(): void {
         getDailyRecommendSongs: () => core.getDailyRecommendSongs(),
         getPrivateFmSongs: () => core.getPrivateFmSongs(),
         getPrivateRadarSongs: () => core.getPrivateRadarSongs(),
+        getUserPlaylists: (offset) => core.getUserPlaylists(offset),
+        getPlaylistDetail: (playlistId) => core.getPlaylistDetail(playlistId),
+        getPlaylistSongs: (ids) => core.getPlaylistSongs(ids),
         getMusicUrl: (songId, quality) => core.getMusicUrl(songId, quality),
         getLyric: (songId) => core.getLyric(songId),
 

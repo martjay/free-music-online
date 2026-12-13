@@ -1,0 +1,177 @@
+import { tauriInvoke } from '@infra/tauriBridge/ipc';
+import { RADIO_BROWSER_PLATFORM, type IRadioBrowserMusicItem } from '@common/radioBrowser';
+
+export type DomesticCategory = 'central' | 'music' | 'news' | 'traffic' | 'general';
+
+export interface IDomesticChannel {
+    id: string;
+    title: string;
+    region: string;
+    category: DomesticCategory;
+    /** 预设线路不需要再问网易云要地址 */
+    presetUrl?: string;
+}
+
+const PRESETS: IDomesticChannel[] = [
+    {
+        id: 'cnr-news',
+        title: '中国之声',
+        region: '央广',
+        category: 'central',
+        presetUrl: 'https://satellitepull.cnr.cn/live/wxzgzs/playlist.m3u8',
+    },
+    {
+        id: 'cnr-music',
+        title: '音乐之声',
+        region: '央广',
+        category: 'central',
+        presetUrl: 'https://satellitepull.cnr.cn/live/wxyyzs/playlist.m3u8',
+    },
+    {
+        id: 'cnr-economy',
+        title: '经济之声',
+        region: '央广',
+        category: 'central',
+        presetUrl: 'https://satellitepull.cnr.cn/live/wxjjzs/playlist.m3u8',
+    },
+    {
+        id: 'cri-news',
+        title: '环球资讯广播',
+        region: '央广',
+        category: 'central',
+        presetUrl: 'https://sk.cri.cn/905.m3u8',
+    },
+];
+
+const DIRECTORY: Array<{ id: number; category: DomesticCategory }> = [
+    { id: 1, category: 'music' },
+    { id: 2, category: 'news' },
+    { id: 3, category: 'traffic' },
+    { id: 9, category: 'general' },
+];
+
+interface IHttpPayload {
+    statusCode: number;
+    body: string;
+}
+
+async function readJson(url: string): Promise<unknown> {
+    const response = await tauriInvoke<IHttpPayload>('http_request', {
+        url,
+        options: {
+            method: 'GET',
+            timeoutMs: 8000,
+            headers: {
+                Accept: 'application/json',
+                Referer: 'https://music.163.com/',
+            },
+        },
+    });
+    if (!response || response.statusCode < 200 || response.statusCode >= 300) {
+        throw new Error('国内电台请求失败');
+    }
+    return JSON.parse(response.body) as unknown;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : null;
+}
+
+async function loadCategory(
+    categoryId: number,
+    category: DomesticCategory,
+): Promise<IDomesticChannel[]> {
+    const params = new URLSearchParams({
+        categoryId: String(categoryId),
+        regionId: '0',
+        limit: '80',
+        lastId: '0',
+        score: '-1',
+    });
+    const payload = await readJson(
+        `https://music.163.com/api/voice/broadcast/channel/list?${params}`,
+    );
+    const data = asRecord(asRecord(payload)?.data);
+    const list = Array.isArray(data?.list) ? data.list : [];
+    const channels: IDomesticChannel[] = [];
+    for (const entry of list) {
+        const row = asRecord(entry);
+        const id = typeof row?.id === 'number' ? String(row.id) : '';
+        const title = typeof row?.name === 'string' ? row.name.trim() : '';
+        const region = typeof row?.regionName === 'string' ? row.regionName : '';
+        if (!/^[1-9]\d{0,17}$/.test(id) || !title) continue;
+        channels.push({ id, title: title.slice(0, 80), region, category });
+    }
+    return channels;
+}
+
+export async function loadDomesticChannels(): Promise<IDomesticChannel[]> {
+    const directories = await Promise.all(
+        DIRECTORY.map((entry) => loadCategory(entry.id, entry.category).catch(() => [])),
+    );
+    const channels = [...PRESETS];
+    const seen = new Set(channels.map((item) => item.id));
+    for (const page of directories) {
+        for (const channel of page) {
+            if (seen.has(channel.id)) continue;
+            seen.add(channel.id);
+            channels.push(channel);
+        }
+    }
+    return channels;
+}
+
+function qingting(id: string): string {
+    return `https://lhttp.qtfm.cn/live/${id}/64k.mp3`;
+}
+
+export async function openDomesticChannel(channel: IDomesticChannel): Promise<{
+    station: IRadioBrowserMusicItem;
+    program: string;
+}> {
+    let url = channel.presetUrl ?? '';
+    let program = '';
+    if (!url) {
+        const params = new URLSearchParams({ channelId: channel.id });
+        const payload = await readJson(
+            `https://music.163.com/api/voice/broadcast/channel/currentinfo?${params}`,
+        );
+        const data = asRecord(asRecord(payload)?.data);
+        const playUrl = typeof data?.playUrl === 'string' ? data.playUrl.trim() : '';
+        const programName =
+            typeof data?.programName === 'string'
+                ? data.programName
+                : typeof asRecord(data?.program)?.name === 'string'
+                  ? String(asRecord(data?.program)?.name)
+                  : '';
+        program = programName.trim();
+        url = playUrl.startsWith('https://') ? playUrl : qingting(channel.id);
+    }
+    const hls = url.toLowerCase().includes('.m3u8');
+    return {
+        program,
+        station: {
+            platform: RADIO_BROWSER_PLATFORM,
+            id: `domestic-${channel.id}`,
+            title: channel.title,
+            artist: channel.region || '国内',
+            album: program,
+            duration: 0,
+            url,
+            radioBrowser: {
+                country: channel.region || '中国',
+                countryCode: 'CN',
+                language: 'chinese',
+                tags: ['domestic'],
+                codec: hls ? 'HLS' : 'MP3',
+                bitrate: 64,
+                isHls: hls,
+                clickCount: 0,
+                clickTrend: 0,
+                votes: 0,
+            },
+        },
+    };
+}

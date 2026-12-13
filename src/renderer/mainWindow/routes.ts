@@ -13,8 +13,10 @@ export const RoutePaths = {
     ToplistDetail: 'toplist-detail',
     /** 热门歌单推荐 */
     RecommendSheets: 'recommend-sheets',
-    /** 网易云推荐（私人雷达 / 每日推荐） */
+    /** 网易云推荐（私人雷达 / 每日推荐 / 我的歌单） */
     NeteaseRecommend: 'netease-recommend',
+    /** QQ 音乐账号推荐与歌单 */
+    QqMusic: 'qq-music',
     /** 全球网络电台 */
     Radio: 'radio',
     /** 搜索 — 需 :query */
