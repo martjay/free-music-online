@@ -9,6 +9,7 @@
  */
 import Hls from 'hls.js';
 import { atom, getDefaultStore, useAtomValue, type PrimitiveAtom } from 'jotai';
+import { isMobileApp } from '@common/runtimePlatform';
 import { compositeKey } from '@common/mediaKey';
 import type { IRadioBrowserMusicItem } from '@common/radioBrowser';
 import { isSafeRadioRemoteUrl } from '@common/radioBrowser';
@@ -141,6 +142,25 @@ class RadioAudioPlayer {
 
         const rawUrl = station.url;
         const hlsStream = this.isHls(rawUrl, station);
+        const proxySpec = isDomesticStation(station) ? 'direct' : undefined;
+
+        // 安卓系统播放器能直接播 m3u8。hls.js 的 Worker 在这个 WebView 里经常起不来。
+        if (hlsStream && isMobileApp()) {
+            this.audio.src = rawUrl;
+            try {
+                await this.audio.play();
+                if (this.loadSessionId === sessionId) {
+                    store.set(radioPlaybackErrorAtom, null);
+                    store.set(radioPlaybackStateAtom, 'playing');
+                }
+            } catch (err) {
+                if (this.loadSessionId === sessionId) {
+                    this.scheduleReconnect(err);
+                    throw err;
+                }
+            }
+            return;
+        }
 
         if (hlsStream && Hls.isSupported()) {
             this.hls = new Hls({
@@ -151,7 +171,7 @@ class RadioAudioPlayer {
                 fragLoadingMaxRetry: 6,
                 xhrSetup: (xhr, url) => {
                     if (isLocalForwarderUrl(url)) return;
-                    const proxied = radioPlaybackUrl(url);
+                    const proxied = radioPlaybackUrl(url, proxySpec);
                     if (proxied !== url) xhr.open('GET', proxied, true);
                 },
             });
@@ -176,11 +196,11 @@ class RadioAudioPlayer {
                 }
                 this.scheduleReconnect();
             });
-            this.hls.loadSource(radioPlaybackUrl(rawUrl));
+            this.hls.loadSource(radioPlaybackUrl(rawUrl, proxySpec));
             return;
         }
 
-        const finalUrl = radioPlaybackUrl(rawUrl);
+        const finalUrl = radioPlaybackUrl(rawUrl, proxySpec);
 
         this.audio.src = finalUrl;
         try {
@@ -337,14 +357,18 @@ function isLocalForwarderUrl(url: string): boolean {
     }
 }
 
-export function radioPlaybackUrl(rawUrl: string): string {
+function isDomesticStation(station: IRadioBrowserMusicItem): boolean {
+    return station.id.startsWith('domestic-') || station.radioBrowser.tags.includes('domestic');
+}
+
+export function radioPlaybackUrl(rawUrl: string, proxySpec?: string): string {
     const forwarded = requestForwarder.isProxyRequired(rawUrl)
         ? requestForwarder.buildProxyUrl(rawUrl, undefined, true)
         : rawUrl;
     if (!isLocalForwarderUrl(forwarded)) return forwarded;
     const parsed = new URL(forwarded);
     if (!parsed.searchParams.has('proxy')) {
-        parsed.searchParams.set('proxy', getRadioProxySpec());
+        parsed.searchParams.set('proxy', proxySpec ?? getRadioProxySpec());
     }
     return parsed.toString();
 }

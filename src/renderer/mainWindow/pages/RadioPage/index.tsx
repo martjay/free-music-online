@@ -34,7 +34,12 @@ import {
     RADIO_BROWSER_WEBSITE,
     type IRadioBrowserMusicItem,
 } from '@common/radioBrowser';
-import type { IRadioStationFilters } from '@infra/radioBrowser/renderer';
+import {
+    getCountryTagCounts,
+    peekCountryTagCounts,
+    type IRadioFacetOption,
+    type IRadioStationFilters,
+} from '@infra/radioBrowser/renderer';
 import { applyCustomRadioProxy, setRadioProxyMode, useRadioProxy } from '@infra/radioBrowser/proxy';
 import systemUtil from '@infra/systemUtil/renderer';
 import appConfig from '@infra/appConfig/renderer';
@@ -44,6 +49,7 @@ import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import { useLongPressContextMenu } from '@renderer/common/hooks/useLongPressContextMenu';
 import { RoutePaths } from '../../routes';
 import { A } from '../../components/ui/A';
+import { showContextMenu } from '../../components/ui/ContextMenu/contextMenuManager';
 import {
     radioAudioPlayer,
     useRadioCurrentStation,
@@ -173,7 +179,30 @@ export default function RadioPage() {
         const current = facets.countries.find((item) => item.value.toUpperCase() === selected);
         return current ? [current, ...top] : top;
     }, [configCountryCode, facets.countries]);
-    const officialTags = useMemo(() => facets.tags.slice(0, 16), [facets.tags]);
+    const [countryTags, setCountryTags] = useState<IRadioFacetOption[] | null>(null);
+    useEffect(() => {
+        const code = (configCountryCode || '').trim().toUpperCase();
+        if (!code) {
+            setCountryTags(null);
+            return;
+        }
+        let cancelled = false;
+        setCountryTags(peekCountryTagCounts(code));
+        void getCountryTagCounts(code).then((tags) => {
+            if (!cancelled) setCountryTags(tags);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [configCountryCode]);
+    const officialTags = useMemo(() => {
+        if (!configCountryCode) return facets.tags.slice(0, 16);
+        const ranked = countryTags?.slice(0, 16);
+        if (!ranked) return facets.tags.slice(0, 16).map((tag) => ({ ...tag, count: -1 }));
+        if (!activeGenreTag || ranked.some((tag) => tag.value === activeGenreTag)) return ranked;
+        const selected = countryTags?.find((tag) => tag.value === activeGenreTag);
+        return [selected ?? { value: activeGenreTag, label: activeGenreTag, count: -1 }, ...ranked];
+    }, [activeGenreTag, configCountryCode, countryTags, facets.tags]);
 
     const playingKey = radioStation
         ? compositeKey(radioStation.platform, String(radioStation.id))
@@ -274,6 +303,70 @@ export default function RadioPage() {
         setProbeVerdicts(verdicts);
     }, []);
 
+    const startWorldProbe = useCallback(
+        (mode: 'pending' | 'failed' | 'all') => {
+            const failed = new Set(failedKeys);
+            for (const [key, verdict] of Object.entries(probeVerdicts)) {
+                if (verdict === 'bad') failed.add(key);
+            }
+            const queue = allStations.filter((station) => {
+                const key = stationKey(station);
+                if (mode === 'all') return true;
+                if (mode === 'failed') return failed.has(key);
+                return !probeVerdicts[key];
+            });
+            if (queue.length === 0) {
+                probeRun.current += 1;
+                setProbing(false);
+                setTestingIds([]);
+                const badInList = allStations.filter((station) =>
+                    failed.has(stationKey(station)),
+                ).length;
+                setProbeSummary(
+                    mode === 'failed'
+                        ? t('radio.probe_no_failed')
+                        : badInList > 0
+                          ? t('radio.probe_done', { bad: badInList })
+                          : t('radio.probe_clear'),
+                );
+                return;
+            }
+            const run = ++probeRun.current;
+            setProbing(true);
+            setProbeDone(0);
+            setProbeTotal(queue.length);
+            setProbeSummary('');
+            const verdicts = { ...probeVerdicts };
+            let finished = 0;
+            let bad = 0;
+            const worker = async () => {
+                while (probeRun.current === run) {
+                    const station = queue.shift();
+                    if (!station) return;
+                    const key = stationKey(station);
+                    setTestingIds((current) =>
+                        current.includes(key) ? current : [...current, key],
+                    );
+                    const ok = await probeWorldStation(station);
+                    if (probeRun.current !== run) return;
+                    verdicts[key] = ok ? 'ok' : 'bad';
+                    if (!ok) bad += 1;
+                    finished += 1;
+                    setProbeDone(finished);
+                    setTestingIds((current) => current.filter((id) => id !== key));
+                    rememberVerdicts({ ...verdicts });
+                }
+            };
+            void Promise.all([worker(), worker(), worker(), worker()]).then(() => {
+                if (probeRun.current !== run) return;
+                setTestingIds([]);
+                setProbing(false);
+                setProbeSummary(bad > 0 ? t('radio.probe_done', { bad }) : t('radio.probe_clear'));
+            });
+        },
+        [allStations, failedKeys, probeVerdicts, rememberVerdicts, t],
+    );
+
     const toggleWorldProbe = useCallback(() => {
         if (probing) {
             probeRun.current += 1;
@@ -281,46 +374,30 @@ export default function RadioPage() {
             setTestingIds([]);
             return;
         }
-        const pending = allStations.filter((station) => !probeVerdicts[stationKey(station)]);
-        if (pending.length === 0) {
-            const bad = allStations.filter(
-                (station) => probeVerdicts[stationKey(station)] === 'bad',
-            ).length;
-            setProbeSummary(bad > 0 ? t('radio.probe_done', { bad }) : t('radio.probe_clear'));
-            return;
-        }
-        const run = ++probeRun.current;
-        const queue = [...pending];
-        setProbing(true);
-        setProbeDone(0);
-        setProbeTotal(queue.length);
-        setProbeSummary('');
-        const verdicts = { ...probeVerdicts };
-        let finished = 0;
-        let bad = 0;
-        const worker = async () => {
-            while (probeRun.current === run) {
-                const station = queue.shift();
-                if (!station) return;
-                const key = stationKey(station);
-                setTestingIds((current) => (current.includes(key) ? current : [...current, key]));
-                const ok = await probeWorldStation(station);
-                if (probeRun.current !== run) return;
-                verdicts[key] = ok ? 'ok' : 'bad';
-                if (!ok) bad += 1;
-                finished += 1;
-                setProbeDone(finished);
-                setTestingIds((current) => current.filter((id) => id !== key));
-                rememberVerdicts({ ...verdicts });
+        startWorldProbe('pending');
+    }, [probing, startWorldProbe]);
+
+    const openProbeMenu = useCallback(
+        (event: { preventDefault: () => void; clientX: number; clientY: number }) => {
+            event.preventDefault();
+            const failed = new Set(failedKeys);
+            for (const [key, verdict] of Object.entries(probeVerdicts)) {
+                if (verdict === 'bad') failed.add(key);
             }
-        };
-        void Promise.all([worker(), worker(), worker(), worker()]).then(() => {
-            if (probeRun.current !== run) return;
-            setTestingIds([]);
-            setProbing(false);
-            setProbeSummary(bad > 0 ? t('radio.probe_done', { bad }) : t('radio.probe_clear'));
-        });
-    }, [allStations, probing, probeVerdicts, rememberVerdicts, t]);
+            showContextMenu(
+                'RadioProbeMenu',
+                { x: event.clientX, y: event.clientY },
+                {
+                    failedDisabled: !allStations.some((station) => failed.has(stationKey(station))),
+                    allDisabled: allStations.length === 0,
+                    onFailed: () => startWorldProbe('failed'),
+                    onAll: () => startWorldProbe('all'),
+                },
+            );
+        },
+        [allStations, failedKeys, probeVerdicts, startWorldProbe],
+    );
+    const probeLongPressHandlers = useLongPressContextMenu(openProbeMenu);
 
     const tuneStation = useCallback(async (station: IRadioBrowserMusicItem) => {
         const generation = ++tuneGenerationRef.current;
@@ -574,7 +651,8 @@ export default function RadioPage() {
                                     }
                                     onClick={() => setActiveGenreTag(tag.value)}
                                 >
-                                    {tag.label} {tag.count}
+                                    {tag.label}
+                                    {tag.count > 0 ? ` ${tag.count}` : ''}
                                 </button>
                             ))}
                         </FilterChipRow>
@@ -693,7 +771,10 @@ export default function RadioPage() {
                                 type="button"
                                 className="p-radio-explorer__probe-btn"
                                 disabled={allStations.length === 0}
+                                title={t('radio.probe_menu_hint')}
                                 onClick={toggleWorldProbe}
+                                onContextMenu={openProbeMenu}
+                                {...probeLongPressHandlers}
                             >
                                 {probing ? t('radio.probe_stop') : t('radio.probe')}
                             </button>

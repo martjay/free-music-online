@@ -982,3 +982,107 @@ export function getFacets(force = false): Promise<IRadioBrowserFacets> {
     }
     return facetsPromise;
 }
+
+const COUNTRY_TAG_STORAGE_KEY = 'radio-browser-country-tags:v1';
+const COUNTRY_TAG_TTL_MS = 24 * 60 * 60 * 1000;
+const COUNTRY_TAG_PAGE = 1000;
+const COUNTRY_TAG_MAX = 20000;
+
+interface ICountryTagCacheEntry {
+    tags: IRadioFacetOption[];
+    updatedAt: number;
+}
+
+const countryTagMemory = new Map<string, ICountryTagCacheEntry>();
+const countryTagRequests = new Map<string, Promise<IRadioFacetOption[]>>();
+
+function readCountryTagCache(countryCode: string): ICountryTagCacheEntry | null {
+    const cached = countryTagMemory.get(countryCode);
+    if (cached) return cached;
+    const stored = readJsonStorage<Record<string, ICountryTagCacheEntry>>(COUNTRY_TAG_STORAGE_KEY);
+    const entry = stored?.[countryCode];
+    if (!entry || !Array.isArray(entry.tags)) return null;
+    const tags = entry.tags.filter(isFacetOption);
+    if (tags.length === 0) return null;
+    const next = { tags, updatedAt: entry.updatedAt };
+    countryTagMemory.set(countryCode, next);
+    return next;
+}
+
+function writeCountryTagCache(countryCode: string, tags: IRadioFacetOption[]): void {
+    const entry = { tags, updatedAt: Date.now() };
+    countryTagMemory.set(countryCode, entry);
+    const stored =
+        readJsonStorage<Record<string, ICountryTagCacheEntry>>(COUNTRY_TAG_STORAGE_KEY) ?? {};
+    stored[countryCode] = entry;
+    writeJsonStorage(COUNTRY_TAG_STORAGE_KEY, stored);
+}
+
+/** 已缓存的该国家分类数量。没有缓存时返回 null，不要拿全球数字顶上。 */
+export function peekCountryTagCounts(countryCode: string): IRadioFacetOption[] | null {
+    const code = countryCode.trim().toUpperCase();
+    if (!code) return null;
+    return readCountryTagCache(code)?.tags ?? null;
+}
+
+/**
+ * 官方 /json/tags 是全球电台数。选了国家之后，分类上的数字必须是这个国家里的数量。
+ * 按该国家的电台把分类数出来，并记住一天。
+ */
+export function getCountryTagCounts(countryCode: string): Promise<IRadioFacetOption[]> {
+    const code = countryCode.trim().toUpperCase();
+    const cached = readCountryTagCache(code);
+    if (cached && Date.now() - cached.updatedAt < COUNTRY_TAG_TTL_MS) {
+        return Promise.resolve(cached.tags);
+    }
+    const pending = countryTagRequests.get(code);
+    if (pending) return pending;
+    const request = countCountryTags(code)
+        .then((tags) => {
+            writeCountryTagCache(code, tags);
+            countryTagRequests.delete(code);
+            return tags;
+        })
+        .catch((error) => {
+            countryTagRequests.delete(code);
+            if (cached) return cached.tags;
+            throw error;
+        });
+    countryTagRequests.set(code, request);
+    return request;
+}
+
+async function countCountryTags(countryCode: string): Promise<IRadioFacetOption[]> {
+    const counts = new Map<string, { label: string; count: number }>();
+    let offset = 0;
+    while (offset < COUNTRY_TAG_MAX) {
+        const rows = await requestJson<IRadioBrowserStation[]>(
+            buildPath('/json/stations/search', {
+                countrycode: countryCode,
+                hidebroken: 'true',
+                limit: COUNTRY_TAG_PAGE,
+                offset,
+                order: 'name',
+            }),
+        );
+        if (!Array.isArray(rows) || rows.length === 0) break;
+        for (const row of rows) {
+            const seen = new Set<string>();
+            for (const part of normalizeText(row.tags).split(',')) {
+                const label = part.trim();
+                const value = label.toLowerCase();
+                if (!value || seen.has(value)) continue;
+                seen.add(value);
+                const current = counts.get(value);
+                if (current) current.count += 1;
+                else counts.set(value, { label, count: 1 });
+            }
+        }
+        offset += rows.length;
+        if (rows.length < COUNTRY_TAG_PAGE) break;
+    }
+    return [...counts.entries()]
+        .map(([value, item]) => ({ value, label: item.label, count: item.count }))
+        .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+        .slice(0, 24);
+}

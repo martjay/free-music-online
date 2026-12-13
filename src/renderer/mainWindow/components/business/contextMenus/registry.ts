@@ -24,6 +24,7 @@ import { StarredSheetMenu } from './StarredSheetMenu';
 import { LocalSheetMenu } from './LocalSheetMenu';
 import { LocalThemeMenu } from './LocalThemeMenu';
 import { RemoteThemeMenu } from './RemoteThemeMenu';
+import { RadioProbeMenu } from './RadioProbeMenu';
 
 export const contextMenuRegistry = {
     ExampleMenu,
@@ -32,4 +33,5 @@ export const contextMenuRegistry = {
     LocalSheetMenu,
     LocalThemeMenu,
     RemoteThemeMenu,
+    RadioProbeMenu,
 } as const;

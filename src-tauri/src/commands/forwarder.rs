@@ -16,7 +16,8 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -181,6 +182,13 @@ fn is_public_ip(ip: IpAddr) -> bool {
     }
 }
 
+struct PublicDnsHit {
+    at: Instant,
+    address: Option<SocketAddr>,
+}
+
+static PUBLIC_DNS_CACHE: Mutex<Option<HashMap<String, PublicDnsHit>>> = Mutex::new(None);
+
 fn resolve_public_target(url: &reqwest::Url) -> Option<(String, Option<SocketAddr>)> {
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
@@ -202,14 +210,32 @@ fn resolve_public_target(url: &reqwest::Url) -> Option<(String, Option<SocketAdd
         return is_public_ip(ip).then_some((normalized, None));
     }
 
-    let addresses: Vec<SocketAddr> = (normalized.as_str(), port)
-        .to_socket_addrs()
-        .ok()?
-        .collect();
-    if addresses.is_empty() || addresses.iter().any(|address| !is_public_ip(address.ip())) {
-        return None;
+    let now = Instant::now();
+    if let Ok(guard) = PUBLIC_DNS_CACHE.lock() {
+        if let Some(hit) = guard.as_ref().and_then(|cache| cache.get(&normalized)) {
+            if now.saturating_duration_since(hit.at) < Duration::from_secs(60) {
+                return Some((normalized.clone(), hit.address));
+            }
+        }
     }
-    Some((normalized, addresses.into_iter().next()))
+
+    let address = match (normalized.as_str(), port).to_socket_addrs() {
+        Ok(addresses) => {
+            let addresses: Vec<SocketAddr> = addresses.collect();
+            if addresses.is_empty() || addresses.iter().any(|address| !is_public_ip(address.ip())) {
+                return None;
+            }
+            addresses.into_iter().next()
+        }
+        // 解析失败时仍按域名直连。安卓上这次查询经常失败，整段直播会被 403 掉。
+        Err(_) => None,
+    };
+    if let Ok(mut guard) = PUBLIC_DNS_CACHE.lock() {
+        guard
+            .get_or_insert_with(HashMap::new)
+            .insert(normalized.clone(), PublicDnsHit { at: now, address });
+    }
+    Some((normalized, address))
 }
 
 fn handle_request(request: tiny_http::Request, _app: AppHandle, expected_token: &str) {
@@ -274,7 +300,8 @@ fn handle_request(request: tiny_http::Request, _app: AppHandle, expected_token: 
 
     // 后台预取和正在播放的请求共用同一条整首下载，避免两路同时写一个文件。
     if params.get("prefetch").is_some_and(|value| value == "1") {
-        if !public_only && crate::commands::stream_cache::is_cached(&parsed_target, &cache_headers) {
+        if !public_only && crate::commands::stream_cache::is_cached(&parsed_target, &cache_headers)
+        {
             respond_plain(request, 204, "already cached");
             return;
         }
@@ -417,8 +444,7 @@ fn handle_request(request: tiny_http::Request, _app: AppHandle, expected_token: 
         None
     } else {
         Some(crate::commands::stream_cache::NetworkMeter::new(
-            target_url,
-            status_ok,
+            target_url, status_ok,
         ))
     };
     let body = crate::commands::stream_cache::CachedStream::with_meter(response, writer, meter);
@@ -502,8 +528,8 @@ async fn pull_live_async(
     headers: HashMap<String, String>,
     live: std::sync::Arc<crate::commands::stream_cache::LiveDownload>,
 ) -> Result<(), ()> {
-    let proxy = crate::commands::http_proxy::parse_outbound_proxy(proxy_spec.as_deref())
-        .map_err(|_| ())?;
+    let proxy =
+        crate::commands::http_proxy::parse_outbound_proxy(proxy_spec.as_deref()).map_err(|_| ())?;
     let client = build_async_client(proxy, resolution.as_ref())?;
     let mut offset = live.written();
     let mut total = 0u64;
@@ -713,11 +739,7 @@ fn respond_live(
         let mut headers = Vec::new();
         push_header(&mut headers, "Access-Control-Allow-Origin", "*");
         push_header(&mut headers, "Accept-Ranges", "bytes");
-        push_header(
-            &mut headers,
-            "Content-Range",
-            &format!("bytes */{total}"),
-        );
+        push_header(&mut headers, "Content-Range", &format!("bytes */{total}"));
         let response = tiny_http::Response::new(
             tiny_http::StatusCode(416),
             headers,
@@ -732,7 +754,12 @@ fn respond_live(
     let (status, start, slice_len, content_range) = match parsed {
         ParsedByteRange::Single { start, end } => {
             let len = end - start + 1;
-            (206u16, start, len, Some(format!("bytes {start}-{end}/{total}")))
+            (
+                206u16,
+                start,
+                len,
+                Some(format!("bytes {start}-{end}/{total}")),
+            )
         }
         ParsedByteRange::Full | ParsedByteRange::Unsatisfiable => (200u16, 0, total, None),
     };
@@ -916,7 +943,10 @@ pub(crate) enum ParsedByteRange {
 
 pub(crate) fn parse_byte_range(header_value: &str, file_len: u64) -> ParsedByteRange {
     let trimmed = header_value.trim();
-    let Some(prefix_rest) = trimmed.get(..6).filter(|p| p.eq_ignore_ascii_case("bytes=")) else {
+    let Some(prefix_rest) = trimmed
+        .get(..6)
+        .filter(|p| p.eq_ignore_ascii_case("bytes="))
+    else {
         return ParsedByteRange::Full;
     };
     let _ = prefix_rest;
@@ -1152,7 +1182,11 @@ fn handle_local_file_request(
         let mut headers = Vec::new();
         push_header(&mut headers, "Access-Control-Allow-Origin", "*");
         push_header(&mut headers, "Accept-Ranges", "bytes");
-        push_header(&mut headers, "Content-Range", &format!("bytes */{file_len}"));
+        push_header(
+            &mut headers,
+            "Content-Range",
+            &format!("bytes */{file_len}"),
+        );
         let resp = tiny_http::Response::new(
             tiny_http::StatusCode(416),
             headers,
@@ -1168,7 +1202,12 @@ fn handle_local_file_request(
     let (status, start, slice_len, content_range) = match parsed_range {
         ParsedByteRange::Single { start, end } => {
             let len = end - start + 1;
-            (206u16, start, len, Some(format!("bytes {start}-{end}/{file_len}")))
+            (
+                206u16,
+                start,
+                len,
+                Some(format!("bytes {start}-{end}/{file_len}")),
+            )
         }
         ParsedByteRange::Full | ParsedByteRange::Unsatisfiable => (200u16, 0, file_len, None),
     };
@@ -1242,18 +1281,39 @@ mod tests {
             parse_byte_range("bytes=50-500", 100),
             ParsedByteRange::Single { start: 50, end: 99 }
         );
-        assert_eq!(parse_byte_range("bytes=100-", 100), ParsedByteRange::Unsatisfiable);
-        assert_eq!(parse_byte_range("bytes=-0", 100), ParsedByteRange::Unsatisfiable);
-        assert_eq!(parse_byte_range("bytes=0-0", 0), ParsedByteRange::Unsatisfiable);
-        assert_eq!(parse_byte_range("bytes=0-1, 4-5", 100), ParsedByteRange::Full);
+        assert_eq!(
+            parse_byte_range("bytes=100-", 100),
+            ParsedByteRange::Unsatisfiable
+        );
+        assert_eq!(
+            parse_byte_range("bytes=-0", 100),
+            ParsedByteRange::Unsatisfiable
+        );
+        assert_eq!(
+            parse_byte_range("bytes=0-0", 0),
+            ParsedByteRange::Unsatisfiable
+        );
+        assert_eq!(
+            parse_byte_range("bytes=0-1, 4-5", 100),
+            ParsedByteRange::Full
+        );
         assert_eq!(parse_byte_range("items=0-5", 100), ParsedByteRange::Full);
     }
 
     #[test]
     fn audio_mime_whitelist_allows_audio_and_rejects_other_files() {
-        assert_eq!(audio_mime_for_path(Path::new("/tmp/song.MP3")), Some("audio/mpeg"));
-        assert_eq!(audio_mime_for_path(Path::new("a/b/c.flac")), Some("audio/flac"));
-        assert_eq!(audio_mime_for_path(Path::new("track.m4a")), Some("audio/mp4"));
+        assert_eq!(
+            audio_mime_for_path(Path::new("/tmp/song.MP3")),
+            Some("audio/mpeg")
+        );
+        assert_eq!(
+            audio_mime_for_path(Path::new("a/b/c.flac")),
+            Some("audio/flac")
+        );
+        assert_eq!(
+            audio_mime_for_path(Path::new("track.m4a")),
+            Some("audio/mp4")
+        );
         assert_eq!(audio_mime_for_path(Path::new("secret.json")), None);
         assert_eq!(audio_mime_for_path(Path::new("keystore.jks")), None);
     }
@@ -1286,7 +1346,11 @@ mod tests {
             for _ in 0..6 {
                 if let Ok(req) = server.recv() {
                     let raw_url = req.url().to_string();
-                    let query = raw_url.split_once('?').map(|(_, q)| q).unwrap_or("").to_string();
+                    let query = raw_url
+                        .split_once('?')
+                        .map(|(_, q)| q)
+                        .unwrap_or("")
+                        .to_string();
                     handle_local_file_request(req, None, &query, token);
                 }
             }
@@ -1322,15 +1386,24 @@ mod tests {
             .expect("send range");
         assert_eq!(r_range.status().as_u16(), 206);
         assert_eq!(
-            r_range.headers().get("accept-ranges").and_then(|v| v.to_str().ok()),
+            r_range
+                .headers()
+                .get("accept-ranges")
+                .and_then(|v| v.to_str().ok()),
             Some("bytes")
         );
         assert_eq!(
-            r_range.headers().get("content-range").and_then(|v| v.to_str().ok()),
+            r_range
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok()),
             Some("bytes 10-19/36")
         );
         assert_eq!(
-            r_range.headers().get("content-type").and_then(|v| v.to_str().ok()),
+            r_range
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
             Some("audio/mpeg")
         );
         assert_eq!(r_range.bytes().expect("range body").as_ref(), b"ABCDEFGHIJ");
@@ -1353,11 +1426,17 @@ mod tests {
             .expect("send head");
         assert_eq!(r_head.status().as_u16(), 206);
         assert_eq!(
-            r_head.headers().get("content-range").and_then(|v| v.to_str().ok()),
+            r_head
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok()),
             Some("bytes 0-3/36")
         );
         assert_eq!(
-            r_head.headers().get("content-length").and_then(|v| v.to_str().ok()),
+            r_head
+                .headers()
+                .get("content-length")
+                .and_then(|v| v.to_str().ok()),
             Some("4")
         );
         assert_eq!(r_head.bytes().expect("head body").len(), 0);
@@ -1371,7 +1450,10 @@ mod tests {
             .expect("send large range");
         assert_eq!(r_large.status().as_u16(), 206);
         assert_eq!(
-            r_large.headers().get("content-length").and_then(|v| v.to_str().ok()),
+            r_large
+                .headers()
+                .get("content-length")
+                .and_then(|v| v.to_str().ok()),
             Some("40000")
         );
         assert_eq!(r_large.headers().get("transfer-encoding"), None);
@@ -1447,18 +1529,24 @@ mod tests {
 
         let url = reqwest::Url::parse(&format!("http://127.0.0.1:{port}/stall.mp3")).unwrap();
         let headers: Vec<(String, String)> = Vec::new();
-        let live = match crate::commands::stream_cache::join_live_download(&url, &headers).unwrap() {
+        let live = match crate::commands::stream_cache::join_live_download(&url, &headers).unwrap()
+        {
             crate::commands::stream_cache::LiveRole::Leader(live) => live,
             crate::commands::stream_cache::LiveRole::Follower(_) => panic!("expected leader"),
         };
-        let result = tokio::runtime::Runtime::new().unwrap().block_on(pull_live_async(
-            Some("direct".to_string()),
-            None,
-            url,
-            HashMap::new(),
-            live.clone(),
-        ));
-        assert!(result.is_ok(), "download should finish after the stalled body resumes");
+        let result = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(pull_live_async(
+                Some("direct".to_string()),
+                None,
+                url,
+                HashMap::new(),
+                live.clone(),
+            ));
+        assert!(
+            result.is_ok(),
+            "download should finish after the stalled body resumes"
+        );
         let mut reader = live.open_reader(0, 16).unwrap();
         let mut got = Vec::new();
         reader.read_to_end(&mut got).unwrap();

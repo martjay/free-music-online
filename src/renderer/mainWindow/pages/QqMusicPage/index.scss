@@ -288,7 +288,7 @@ html.is-mobile-app .p-qq-music {
     .p-qq-music__user-info,
     .p-qq-music__unlogged-text {
         min-width: 0;
-        flex: 1;
+        flex: none;
     }
 
     .song-toolbar {

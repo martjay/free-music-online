@@ -55,6 +55,9 @@ interface IHttpPayload {
     body: string;
 }
 
+const playUrlCache = new Map<string, { url: string; program: string; at: number }>();
+const PLAY_URL_TTL_MS = 2 * 60 * 1000;
+
 async function readJson(url: string): Promise<unknown> {
     const response = await tauriInvoke<IHttpPayload>('http_request', {
         url,
@@ -248,6 +251,13 @@ export async function openDomesticChannel(channel: IDomesticChannel): Promise<{
     let url = channel.presetUrl ?? '';
     let program = '';
     if (!url) {
+        const cached = playUrlCache.get(channel.id);
+        if (cached && Date.now() - cached.at < PLAY_URL_TTL_MS) {
+            return {
+                program: cached.program,
+                station: domesticStation(channel, cached.url, cached.program),
+            };
+        }
         const params = new URLSearchParams({ channelId: channel.id });
         const payload = await readJson(
             `https://music.163.com/api/voice/broadcast/channel/currentinfo?${params}`,
@@ -265,30 +275,39 @@ export async function openDomesticChannel(channel: IDomesticChannel): Promise<{
             throw new Error('没有可播放地址');
         }
         url = playUrl;
+        playUrlCache.set(channel.id, { url, program, at: Date.now() });
     }
-    const hls = url.toLowerCase().includes('.m3u8');
     return {
         program,
-        station: {
-            platform: RADIO_BROWSER_PLATFORM,
-            id: `domestic-${channel.id}`,
-            title: channel.title,
-            artist: channel.region || '国内',
-            album: program,
-            duration: 0,
-            url,
-            radioBrowser: {
-                country: channel.region || '中国',
-                countryCode: 'CN',
-                language: 'chinese',
-                tags: ['domestic'],
-                codec: hls ? 'HLS' : 'MP3',
-                bitrate: 64,
-                isHls: hls,
-                clickCount: 0,
-                clickTrend: 0,
-                votes: 0,
-            },
+        station: domesticStation(channel, url, program),
+    };
+}
+
+function domesticStation(
+    channel: IDomesticChannel,
+    url: string,
+    program: string,
+): IRadioBrowserMusicItem {
+    const hls = url.toLowerCase().includes('.m3u8');
+    return {
+        platform: RADIO_BROWSER_PLATFORM,
+        id: `domestic-${channel.id}`,
+        title: channel.title,
+        artist: channel.region || '国内',
+        album: program,
+        duration: 0,
+        url,
+        radioBrowser: {
+            country: channel.region || '中国',
+            countryCode: 'CN',
+            language: 'chinese',
+            tags: ['domestic'],
+            codec: hls ? 'HLS' : 'MP3',
+            bitrate: 64,
+            isHls: hls,
+            clickCount: 0,
+            clickTrend: 0,
+            votes: 0,
         },
     };
 }

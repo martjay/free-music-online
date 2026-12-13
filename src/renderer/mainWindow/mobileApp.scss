@@ -40,13 +40,29 @@ html.is-mobile-app {
     }
 
     .song-toolbar {
+        flex: 0 0 auto;
         flex-direction: column;
         align-items: stretch;
+        justify-content: flex-start;
+        height: auto;
         gap: var(--space-3);
     }
 
     .song-toolbar__left {
-        flex-wrap: wrap;
+        flex: 0 0 auto;
+        width: 100%;
+        align-content: flex-start;
+    }
+
+    .status-placeholder {
+        min-height: 0;
+        padding: 24px 0;
+    }
+
+    .p-qq-music__empty-card,
+    .p-netease-recommend__empty-card {
+        margin-top: 12px;
+        padding: 28px 16px;
     }
 
     .song-toolbar__search {

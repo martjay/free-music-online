@@ -262,7 +262,7 @@ html.is-mobile-app .p-netease-recommend {
     .p-netease-recommend__unlogged-text,
     .p-netease-recommend__user-info {
         min-width: 0;
-        flex: 1;
+        flex: none;
     }
 
     .p-netease-recommend__actions {
