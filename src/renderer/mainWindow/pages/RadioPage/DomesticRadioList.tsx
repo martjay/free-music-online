@@ -4,11 +4,13 @@ import { RequestStatus } from '@common/constant';
 import { StatusPlaceholder } from '../../components/ui/StatusPlaceholder';
 import {
     loadDomesticChannels,
-    loadDomesticProbeVerdicts,
+    loadDomesticProbeMemory,
     openDomesticChannel,
+    orderDomesticChannels,
     probeDomesticChannel,
-    saveDomesticProbeVerdicts,
+    saveDomesticProbeMemory,
     type DomesticCategory,
+    type DomesticProbeMemory,
     type IDomesticChannel,
 } from './domesticRadio';
 import type { IRadioBrowserMusicItem } from '@common/radioBrowser';
@@ -36,12 +38,15 @@ export function DomesticRadioList({
     const [status, setStatus] = useState(RequestStatus.Pending);
     const [openingId, setOpeningId] = useState('');
     const [category, setCategory] = useState<(typeof FILTERS)[number]>('all');
-    const [verdicts, setVerdicts] = useState(loadDomesticProbeVerdicts);
+    const [memory, setMemory] = useState(loadDomesticProbeMemory);
+    const [testingIds, setTestingIds] = useState<string[]>([]);
     const [probing, setProbing] = useState(false);
     const [probeDone, setProbeDone] = useState(0);
     const [probeTotal, setProbeTotal] = useState(0);
     const [probeSummary, setProbeSummary] = useState('');
     const probeRun = useRef(0);
+    const memoryRef = useRef(memory);
+    memoryRef.current = memory;
 
     useEffect(() => {
         let cancelled = false;
@@ -61,34 +66,34 @@ export function DomesticRadioList({
     }, []);
 
     const visible = useMemo(() => {
-        const filtered =
-            category === 'all' ? channels : channels.filter((item) => item.category === category);
-        return filtered
-            .map((item, index) => ({ item, index }))
-            .sort((left, right) => {
-                const rank = (id: string) => (verdicts[id] === 'bad' ? 1 : 0);
-                return rank(left.item.id) - rank(right.item.id) || left.index - right.index;
-            })
-            .map((entry) => entry.item);
-    }, [category, channels, verdicts]);
+        const ordered = orderDomesticChannels(channels, memory);
+        return category === 'all' ? ordered : ordered.filter((item) => item.category === category);
+    }, [category, channels, memory]);
+
+    const remember = (verdicts: DomesticProbeMemory['verdicts']) => {
+        const snapshot = { ...verdicts };
+        const next: DomesticProbeMemory = {
+            verdicts: snapshot,
+            order: orderDomesticChannels(channels, {
+                verdicts: snapshot,
+                order: memoryRef.current.order,
+            }).map((item) => item.id),
+        };
+        memoryRef.current = next;
+        saveDomesticProbeMemory(next);
+        setMemory(next);
+    };
 
     const markUnplayable = (id: string) => {
-        setVerdicts((current) => {
-            if (current[id] === 'bad') return current;
-            const next = { ...current, [id]: 'bad' as const };
-            saveDomesticProbeVerdicts(next);
-            return next;
-        });
+        if (memoryRef.current.verdicts[id] === 'bad') return;
+        remember({ ...memoryRef.current.verdicts, [id]: 'bad' });
     };
 
     const toggleProbe = () => {
         if (probing) {
             probeRun.current += 1;
             setProbing(false);
-            setVerdicts((current) => {
-                saveDomesticProbeVerdicts(current);
-                return current;
-            });
+            setTestingIds([]);
             return;
         }
         const run = ++probeRun.current;
@@ -97,25 +102,29 @@ export function DomesticRadioList({
         setProbeDone(0);
         setProbeTotal(queue.length);
         setProbeSummary('');
-        const next = { ...verdicts };
+        const verdicts = { ...memoryRef.current.verdicts };
         let finished = 0;
         let bad = 0;
         const worker = async () => {
             while (probeRun.current === run) {
                 const channel = queue.shift();
                 if (!channel) return;
+                setTestingIds((current) =>
+                    current.includes(channel.id) ? current : [...current, channel.id],
+                );
                 const ok = await probeDomesticChannel(channel);
                 if (probeRun.current !== run) return;
-                next[channel.id] = ok ? 'ok' : 'bad';
+                verdicts[channel.id] = ok ? 'ok' : 'bad';
                 if (!ok) bad += 1;
                 finished += 1;
                 setProbeDone(finished);
-                setVerdicts({ ...next });
+                setTestingIds((current) => current.filter((id) => id !== channel.id));
+                remember(verdicts);
             }
         };
         void Promise.all([worker(), worker(), worker(), worker()]).then(() => {
             if (probeRun.current !== run) return;
-            saveDomesticProbeVerdicts(next);
+            setTestingIds([]);
             setProbing(false);
             setProbeSummary(bad > 0 ? t('radio.probe_done', { bad }) : t('radio.probe_clear'));
         });
@@ -180,7 +189,9 @@ export function DomesticRadioList({
                             className={`p-radio-explorer__domestic-item${
                                 playingId === `domestic-${channel.id}` ? ' is-playing' : ''
                             }${openingId === channel.id ? ' is-active' : ''}${
-                                verdicts[channel.id] === 'bad' ? ' is-unplayable' : ''
+                                testingIds.includes(channel.id) ? ' is-testing' : ''
+                            }${memory.verdicts[channel.id] === 'ok' ? ' is-playable' : ''}${
+                                memory.verdicts[channel.id] === 'bad' ? ' is-unplayable' : ''
                             }`}
                             onClick={() => {
                                 setOpeningId(channel.id);
@@ -192,9 +203,13 @@ export function DomesticRadioList({
                         >
                             <span>{channel.title}</span>
                             <small>
-                                {verdicts[channel.id] === 'bad'
-                                    ? t('radio.unplayable')
-                                    : channel.region || t(`radio.domestic_${channel.category}`)}
+                                {testingIds.includes(channel.id)
+                                    ? t('radio.probing_one')
+                                    : memory.verdicts[channel.id] === 'bad'
+                                      ? t('radio.unplayable')
+                                      : memory.verdicts[channel.id] === 'ok'
+                                        ? t('radio.playable')
+                                        : channel.region || t(`radio.domestic_${channel.category}`)}
                             </small>
                         </button>
                     ))}

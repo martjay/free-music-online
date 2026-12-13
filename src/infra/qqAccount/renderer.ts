@@ -72,16 +72,31 @@ export function useQqAccountStatus() {
 
     const refresh = useCallback(async (force = true) => {
         const id = ++requestId.current;
-        try {
-            const next = await qqAccount.getStatus(force);
-            if (id !== requestId.current) return statusRef.current;
-            setStatus(next);
-            setReady(true);
-            return next;
-        } catch {
-            if (id === requestId.current) setReady(true);
-            return statusRef.current;
+        // 进入页面时 Cookie 管理器可能还没就绪，第一次会读成未登录。
+        // 自动刷新再读一次；手动刷新只读一轮。
+        const attempts = force ? 1 : 2;
+        for (let attempt = 0; attempt < attempts; attempt += 1) {
+            if (attempt > 0) {
+                await new Promise((resolve) => setTimeout(resolve, 400));
+                if (id !== requestId.current) return statusRef.current;
+            }
+            try {
+                const next = await qqAccount.getStatus(force);
+                if (id !== requestId.current) return statusRef.current;
+                if (next.connected || attempt === attempts - 1) {
+                    setStatus(next);
+                    setReady(true);
+                    return next;
+                }
+            } catch {
+                if (id !== requestId.current) return statusRef.current;
+                if (attempt === attempts - 1) {
+                    setReady(true);
+                    return statusRef.current;
+                }
+            }
         }
+        return statusRef.current;
     }, []);
 
     useEffect(() => {

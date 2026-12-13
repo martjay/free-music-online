@@ -13,6 +13,7 @@
 .l-radio-player-bar__live-dot {
     width: 8px;
     height: 8px;
+    flex: 0 0 auto;
     border-radius: 50%;
     background: var(--color-text-disabled);
 
@@ -20,6 +21,22 @@
         background: var(--color-fill-brand);
         box-shadow: 0 0 8px var(--color-fill-brand);
     }
+
+    &.is-error {
+        background: var(--color-status-danger-fill);
+        box-shadow: none;
+    }
+}
+
+.l-radio-player-bar__live.is-error {
+    color: var(--color-status-danger-text);
+}
+
+.l-radio-player-bar__live span:last-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .l-radio-player-bar__spin {

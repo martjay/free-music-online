@@ -15,8 +15,12 @@ const CACHE_KEY = 'radioBrowser.lastServer';
 const CACHE_TTL = 24 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT = 15_000;
 const MAX_SERVER_ATTEMPTS = 4;
-const EXPLORE_CACHE_TTL = 5 * 60 * 1000;
-const EXPLORE_CACHE_LIMIT = 4;
+const CATALOG_STORAGE_KEY = 'radio-browser-catalog:v2';
+const FACETS_STORAGE_KEY = 'radio-browser-facets:v1';
+const FILTERED_STORAGE_KEY = 'radio-browser-filtered:v2';
+const CHANGE_PAGE_SIZE = 300;
+const MAX_CHANGE_PAGES = 6;
+const MAX_FILTERED_SNAPSHOTS = 3;
 const MAX_EXPLORE_STATIONS = 1200;
 
 interface IHttpResponse {
@@ -34,8 +38,11 @@ interface IRadioBrowserServer {
 }
 
 interface IRadioBrowserStation {
+    changeuuid?: unknown;
     stationuuid?: unknown;
     name?: unknown;
+    lastchangetime?: unknown;
+    lastchangetime_iso8601?: unknown;
     url?: unknown;
     url_resolved?: unknown;
     homepage?: unknown;
@@ -94,8 +101,16 @@ export interface IRadioExploreResult {
     fetchedAt: number;
 }
 
-interface IExploreCacheEntry extends IRadioExploreResult {
-    expiresAt: number;
+interface ICatalogStore {
+    stations: IRadioBrowserMusicItem[];
+    lastChangeUuid: string;
+    updatedAt: number;
+}
+
+interface IFilteredSnapshot {
+    key: string;
+    stations: IRadioBrowserMusicItem[];
+    updatedAt: number;
 }
 
 class RadioBrowserRequestError extends Error {
@@ -110,7 +125,9 @@ class RadioBrowserRequestError extends Error {
 let preferredBaseUrl = '';
 let discoveryPromise: Promise<string[]> | null = null;
 let facetsPromise: Promise<IRadioBrowserFacets> | null = null;
-const exploreCache = new Map<string, IExploreCacheEntry>();
+let catalogMemory: ICatalogStore | null | undefined;
+let facetsMemory: IRadioBrowserFacets | null | undefined;
+let filteredMemory: IFilteredSnapshot[] | undefined;
 
 function normalizeText(value: unknown): string {
     return typeof value === 'string' ? value.trim() : '';
@@ -410,7 +427,18 @@ function buildStationSearchPath(
     });
 }
 
-function explorationCacheKey(filters: IRadioStationFilters, limit: number): string {
+function hasServerFilters(filters: IRadioStationFilters): boolean {
+    return Boolean(
+        filters.query?.trim() ||
+        filters.countryCode ||
+        filters.language ||
+        filters.tag ||
+        filters.bitrateMin != null ||
+        filters.bitrateMax != null,
+    );
+}
+
+function filterSnapshotKey(filters: IRadioStationFilters, limit: number): string {
     return JSON.stringify({
         query: filters.query?.trim().toLowerCase() ?? '',
         countryCode: filters.countryCode ?? '',
@@ -419,119 +447,428 @@ function explorationCacheKey(filters: IRadioStationFilters, limit: number): stri
         bitrateMin: filters.bitrateMin ?? null,
         bitrateMax: filters.bitrateMax ?? null,
         limit,
-        proxy: getRadioProxySpec(),
     });
 }
 
-function mixExploreStations(
-    randomStations: IRadioBrowserMusicItem[],
-    trendingStations: IRadioBrowserMusicItem[],
-    limit: number,
-): IRadioBrowserMusicItem[] {
-    const result: IRadioBrowserMusicItem[] = [];
-    const seen = new Set<string>();
-    const trendLimit = Math.min(Math.ceil(limit * 0.15), trendingStations.length);
+function isStoredStation(value: unknown): value is IRadioBrowserMusicItem {
+    if (!value || typeof value !== 'object') return false;
+    const station = value as Partial<IRadioBrowserMusicItem>;
+    return (
+        station.platform === RADIO_BROWSER_PLATFORM &&
+        typeof station.id === 'string' &&
+        typeof station.title === 'string' &&
+        typeof station.url === 'string' &&
+        !!station.radioBrowser &&
+        typeof station.radioBrowser === 'object'
+    );
+}
 
-    const push = (station: IRadioBrowserMusicItem) => {
-        const key = `${station.platform}\0${station.id}`;
-        if (seen.has(key) || result.length >= limit) return;
-        seen.add(key);
-        result.push(station);
-    };
-
-    trendingStations.slice(0, trendLimit).forEach(push);
-
-    const groups = new Map<string, IRadioBrowserMusicItem[]>();
-    for (const station of randomStations) {
-        const groupKey = station.radioBrowser.countryCode || station.radioBrowser.tags[0] || 'ZZ';
-        const group = groups.get(groupKey);
-        if (group) group.push(station);
-        else groups.set(groupKey, [station]);
+function readJsonStorage<T>(key: string): T | null {
+    try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return null;
+        return JSON.parse(raw) as T;
+    } catch {
+        return null;
     }
+}
 
-    const buckets = [...groups.values()].sort((a, b) => b.length - a.length);
-    let round = 0;
-    while (result.length < limit && buckets.some((bucket) => round < bucket.length)) {
-        for (const bucket of buckets) {
-            const station = bucket[round];
-            if (station) push(station);
-            if (result.length >= limit) break;
+function writeJsonStorage(key: string, value: unknown): void {
+    try {
+        localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+        // 配额不足时保留内存里的这份。
+    }
+}
+
+function readCatalog(): ICatalogStore | null {
+    if (catalogMemory !== undefined) return catalogMemory;
+    const parsed = readJsonStorage<Partial<ICatalogStore>>(CATALOG_STORAGE_KEY);
+    const stations = Array.isArray(parsed?.stations) ? parsed.stations.filter(isStoredStation) : [];
+    catalogMemory =
+        stations.length > 0
+            ? {
+                  stations,
+                  lastChangeUuid: normalizeText(parsed?.lastChangeUuid),
+                  updatedAt: typeof parsed?.updatedAt === 'number' ? parsed.updatedAt : 0,
+              }
+            : null;
+    return catalogMemory;
+}
+
+function writeCatalog(catalog: ICatalogStore): void {
+    catalogMemory = catalog;
+    writeJsonStorage(CATALOG_STORAGE_KEY, catalog);
+}
+
+function readFilteredSnapshots(): IFilteredSnapshot[] {
+    if (filteredMemory) return filteredMemory;
+    const parsed = readJsonStorage<{ entries?: unknown }>(FILTERED_STORAGE_KEY);
+    const entries = Array.isArray(parsed?.entries) ? parsed.entries : [];
+    filteredMemory = entries
+        .map((entry) => {
+            if (!entry || typeof entry !== 'object') return null;
+            const snapshot = entry as Partial<IFilteredSnapshot>;
+            const stations = Array.isArray(snapshot.stations)
+                ? snapshot.stations.filter(isStoredStation)
+                : [];
+            if (!snapshot.key || stations.length === 0) return null;
+            return {
+                key: snapshot.key,
+                stations,
+                updatedAt: typeof snapshot.updatedAt === 'number' ? snapshot.updatedAt : 0,
+            };
+        })
+        .filter((entry): entry is IFilteredSnapshot => !!entry);
+    return filteredMemory;
+}
+
+function writeFilteredSnapshot(key: string, stations: IRadioBrowserMusicItem[]): void {
+    const next: IFilteredSnapshot = { key, stations, updatedAt: Date.now() };
+    const entries = [next, ...readFilteredSnapshots().filter((entry) => entry.key !== key)].slice(
+        0,
+        MAX_FILTERED_SNAPSHOTS,
+    );
+    filteredMemory = entries;
+    writeJsonStorage(FILTERED_STORAGE_KEY, { entries });
+}
+
+function stationMatchesFilters(
+    station: IRadioBrowserMusicItem,
+    filters: IRadioStationFilters,
+): boolean {
+    const meta = station.radioBrowser;
+    if (filters.countryCode && meta.countryCode !== filters.countryCode.toUpperCase()) return false;
+    if (filters.language && meta.language.toLowerCase() !== filters.language.toLowerCase()) {
+        return false;
+    }
+    if (filters.tag) {
+        const tag = filters.tag.toLowerCase();
+        if (!meta.tags.some((item) => item.toLowerCase() === tag)) return false;
+    }
+    if (filters.bitrateMin != null && meta.bitrate < filters.bitrateMin) return false;
+    if (filters.bitrateMax != null && meta.bitrate > filters.bitrateMax) return false;
+    const query = filters.query?.trim().toLowerCase();
+    if (query) {
+        const haystack = `${station.title} ${station.artist}`.toLowerCase();
+        if (!haystack.includes(query)) return false;
+    }
+    return true;
+}
+
+function isStaleCursor(error: unknown): boolean {
+    return (
+        error instanceof RadioBrowserRequestError &&
+        error.statusCode != null &&
+        error.statusCode >= 400 &&
+        error.statusCode < 500 &&
+        error.statusCode !== 429
+    );
+}
+
+function newestChangeUuid(rows: IRadioBrowserStation[]): string {
+    let bestTime = '';
+    let bestId = '';
+    for (const row of rows) {
+        const id = normalizeText(row.changeuuid);
+        const time = normalizeText(row.lastchangetime_iso8601) || normalizeText(row.lastchangetime);
+        if (!id) continue;
+        if (time >= bestTime) {
+            bestTime = time;
+            bestId = id;
         }
-        round++;
+    }
+    return bestId;
+}
+
+async function fetchLatestChangeUuid(): Promise<string> {
+    const payload = await requestJson<IRadioBrowserStation[] | IRadioBrowserStation>(
+        buildPath('/json/stations/lastchange', { limit: 1 }),
+    );
+    if (Array.isArray(payload)) return normalizeText(payload[0]?.changeuuid);
+    return normalizeText(payload?.changeuuid);
+}
+
+function weakestStation(
+    stations: Map<string, IRadioBrowserMusicItem>,
+): IRadioBrowserMusicItem | null {
+    let weakest: IRadioBrowserMusicItem | null = null;
+    for (const station of stations.values()) {
+        if (!weakest || station.radioBrowser.clickCount < weakest.radioBrowser.clickCount) {
+            weakest = station;
+        }
+    }
+    return weakest;
+}
+
+function filtersFromSnapshotKey(
+    key: string,
+): { filters: IRadioStationFilters; limit: number } | null {
+    try {
+        const parsed = JSON.parse(key) as {
+            query?: string;
+            countryCode?: string;
+            language?: string;
+            tag?: string;
+            bitrateMin?: number | null;
+            bitrateMax?: number | null;
+            limit?: number;
+        };
+        return {
+            filters: {
+                query: parsed.query || undefined,
+                countryCode: parsed.countryCode || undefined,
+                language: parsed.language || undefined,
+                tag: parsed.tag || undefined,
+                bitrateMin: parsed.bitrateMin ?? undefined,
+                bitrateMax: parsed.bitrateMax ?? undefined,
+            },
+            limit: typeof parsed.limit === 'number' ? parsed.limit : MAX_EXPLORE_STATIONS,
+        };
+    } catch {
+        return null;
+    }
+}
+
+function applyChangeToSnapshots(id: string, mapped: IRadioBrowserMusicItem | null): boolean {
+    const snapshots = readFilteredSnapshots();
+    let changed = false;
+    for (const snapshot of snapshots) {
+        const spec = filtersFromSnapshotKey(snapshot.key);
+        const index = snapshot.stations.findIndex((station) => station.id === id);
+        if (!mapped) {
+            if (index < 0) continue;
+            snapshot.stations.splice(index, 1);
+            snapshot.updatedAt = Date.now();
+            changed = true;
+            continue;
+        }
+        if (index >= 0) {
+            snapshot.stations[index] = mapped;
+            snapshot.updatedAt = Date.now();
+            changed = true;
+            continue;
+        }
+        if (!spec || !stationMatchesFilters(mapped, spec.filters)) continue;
+        if (snapshot.stations.length >= spec.limit) {
+            let weakestIndex = 0;
+            for (let i = 1; i < snapshot.stations.length; i++) {
+                if (
+                    snapshot.stations[i].radioBrowser.clickCount <
+                    snapshot.stations[weakestIndex].radioBrowser.clickCount
+                ) {
+                    weakestIndex = i;
+                }
+            }
+            const weakest = snapshot.stations[weakestIndex];
+            if (!weakest || mapped.radioBrowser.clickCount <= weakest.radioBrowser.clickCount) {
+                continue;
+            }
+            snapshot.stations.splice(weakestIndex, 1);
+        }
+        snapshot.stations.push(mapped);
+        snapshot.updatedAt = Date.now();
+        changed = true;
+    }
+    return changed;
+}
+
+async function pullCatalogChanges(existing: ICatalogStore): Promise<ICatalogStore> {
+    const stations = new Map(existing.stations.map((station) => [station.id, station]));
+    let cursor = existing.lastChangeUuid;
+    let pages = 0;
+    let snapshotsChanged = false;
+
+    while (cursor && pages < MAX_CHANGE_PAGES) {
+        const rows = await requestJson<IRadioBrowserStation[]>(
+            buildPath('/json/stations/changed', {
+                lastchangeuuid: cursor,
+                limit: CHANGE_PAGE_SIZE,
+                hidebroken: 'false',
+            }),
+        );
+        if (!Array.isArray(rows) || rows.length === 0) break;
+
+        let newest = '';
+        for (const row of rows) {
+            const changeId = normalizeText(row.changeuuid);
+            if (changeId) newest = changeId;
+            const id = normalizeText(row.stationuuid);
+            if (!id) continue;
+            const mapped = mapStation(row);
+            if (applyChangeToSnapshots(id, mapped)) snapshotsChanged = true;
+            if (!mapped) {
+                stations.delete(id);
+                continue;
+            }
+            if (stations.has(id)) {
+                stations.set(id, mapped);
+                continue;
+            }
+            if (stations.size < MAX_EXPLORE_STATIONS) {
+                stations.set(id, mapped);
+                continue;
+            }
+            const weakest = weakestStation(stations);
+            if (weakest && mapped.radioBrowser.clickCount > weakest.radioBrowser.clickCount) {
+                stations.delete(weakest.id);
+                stations.set(id, mapped);
+            }
+        }
+
+        pages++;
+        if (!newest || newest === cursor) break;
+        cursor = newest;
+        if (rows.length < CHANGE_PAGE_SIZE) break;
     }
 
-    trendingStations.forEach(push);
-    return result;
+    if (snapshotsChanged) {
+        writeJsonStorage(FILTERED_STORAGE_KEY, { entries: readFilteredSnapshots() });
+    }
+
+    return {
+        stations: [...stations.values()],
+        lastChangeUuid: cursor,
+        updatedAt: Date.now(),
+    };
+}
+
+async function fetchExploreMix(
+    filters: IRadioStationFilters,
+    limit: number,
+): Promise<{ stations: IRadioBrowserMusicItem[]; cursor: string }> {
+    let rows: IRadioBrowserStation[];
+    try {
+        rows = await requestJson<IRadioBrowserStation[]>(
+            buildStationSearchPath(filters, {
+                order: 'votes',
+                reverse: 'true',
+                limit,
+            }),
+        );
+    } catch (error) {
+        if (isStaleCursor(error)) throw error;
+        rows = await requestJson<IRadioBrowserStation[]>(
+            buildStationSearchPath(filters, {
+                order: 'clickcount',
+                reverse: 'true',
+                limit,
+            }),
+        );
+    }
+    if (!Array.isArray(rows)) {
+        throw new RadioBrowserRequestError('Unable to load Radio Browser explorer');
+    }
+    return {
+        stations: rows.map(mapStation).filter((item): item is IRadioBrowserMusicItem => !!item),
+        cursor: newestChangeUuid(rows),
+    };
+}
+
+function clampExploreLimit(requestedLimit: number): number {
+    return Math.max(40, Math.min(MAX_EXPLORE_STATIONS, Math.round(requestedLimit)));
+}
+
+async function fetchFullCatalog(): Promise<ICatalogStore> {
+    const loaded = await fetchExploreMix({}, MAX_EXPLORE_STATIONS);
+    let lastChangeUuid = '';
+    try {
+        lastChangeUuid = await fetchLatestChangeUuid();
+    } catch {
+        lastChangeUuid = '';
+    }
+    return {
+        stations: loaded.stations,
+        lastChangeUuid: lastChangeUuid || loaded.cursor,
+        updatedAt: Date.now(),
+    };
+}
+
+async function syncDefaultCatalog(): Promise<ICatalogStore> {
+    const existing = readCatalog();
+    if (!existing || existing.stations.length === 0) {
+        const catalog = await fetchFullCatalog();
+        writeCatalog(catalog);
+        return catalog;
+    }
+
+    let cursor = existing.lastChangeUuid;
+    if (!cursor) {
+        try {
+            cursor = await fetchLatestChangeUuid();
+        } catch {
+            throw new RadioBrowserRequestError('Unable to continue the radio catalog');
+        }
+        if (!cursor) return existing;
+    }
+
+    try {
+        const catalog = await pullCatalogChanges({ ...existing, lastChangeUuid: cursor });
+        writeCatalog(catalog);
+        return catalog;
+    } catch (error) {
+        if (!isStaleCursor(error)) throw error;
+        const catalog = await fetchFullCatalog();
+        writeCatalog(catalog);
+        return catalog;
+    }
+}
+
+export function peekExploreStations(
+    filters: IRadioStationFilters,
+    requestedLimit = MAX_EXPLORE_STATIONS,
+): IRadioExploreResult | null {
+    const limit = clampExploreLimit(requestedLimit);
+    if (!hasServerFilters(filters)) {
+        const catalog = readCatalog();
+        if (!catalog || catalog.stations.length === 0) return null;
+        return {
+            data: catalog.stations.slice(0, limit),
+            fetchedAt: catalog.updatedAt,
+        };
+    }
+
+    const key = filterSnapshotKey(filters, limit);
+    const snapshot = readFilteredSnapshots().find((entry) => entry.key === key);
+    if (snapshot) return { data: snapshot.stations, fetchedAt: snapshot.updatedAt };
+
+    const catalog = readCatalog();
+    if (!catalog) return null;
+    const matched = catalog.stations.filter((station) => stationMatchesFilters(station, filters));
+    if (matched.length === 0) return null;
+    return { data: matched.slice(0, limit), fetchedAt: catalog.updatedAt };
 }
 
 export async function getExploreStations(
     filters: IRadioStationFilters,
     requestedLimit = MAX_EXPLORE_STATIONS,
 ): Promise<IRadioExploreResult> {
-    const limit = Math.max(40, Math.min(MAX_EXPLORE_STATIONS, Math.round(requestedLimit)));
-    const cacheKey = explorationCacheKey(filters, limit);
-    const cached = exploreCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-        exploreCache.delete(cacheKey);
-        exploreCache.set(cacheKey, cached);
-        return { data: cached.data, fetchedAt: cached.fetchedAt };
-    }
-    if (cached) exploreCache.delete(cacheKey);
-
-    const results = await Promise.allSettled([
-        requestJson<IRadioBrowserStation[]>(
-            buildStationSearchPath(filters, {
-                order: 'random',
-                limit: Math.min(1000, Math.ceil(limit * 0.9)),
-            }),
-        ),
-        requestJson<IRadioBrowserStation[]>(
-            buildStationSearchPath(filters, {
-                order: 'clicktrend',
-                reverse: 'true',
-                limit: Math.min(220, Math.ceil(limit * 0.22)),
-            }),
-        ),
-    ]);
-
-    let fallbackRows: IRadioBrowserStation[] = [];
-    if (results.every((result) => result.status === 'rejected')) {
-        try {
-            fallbackRows = await requestJson<IRadioBrowserStation[]>(
-                buildStationSearchPath(filters, {
-                    order: 'clickcount',
-                    reverse: 'true',
-                    limit: Math.min(320, limit),
-                }),
-            );
-        } catch {
-            throw new RadioBrowserRequestError('Unable to load Radio Browser explorer');
-        }
+    const limit = clampExploreLimit(requestedLimit);
+    if (!hasServerFilters(filters)) {
+        const catalog = await syncDefaultCatalog();
+        return { data: catalog.stations.slice(0, limit), fetchedAt: catalog.updatedAt };
     }
 
-    const rowsOf = (result: PromiseSettledResult<IRadioBrowserStation[]>) =>
-        result.status === 'fulfilled' && Array.isArray(result.value) ? result.value : [];
-    const randomStations = [...rowsOf(results[0]), ...fallbackRows]
-        .map(mapStation)
-        .filter((item): item is IRadioBrowserMusicItem => !!item);
-    const trendingStations = rowsOf(results[1])
-        .map(mapStation)
-        .filter((item): item is IRadioBrowserMusicItem => !!item);
-    const data = mixExploreStations(randomStations, trendingStations, limit);
-    const fetchedAt = Date.now();
-
-    exploreCache.set(cacheKey, {
-        data,
-        fetchedAt,
-        expiresAt: fetchedAt + EXPLORE_CACHE_TTL,
-    });
-    while (exploreCache.size > EXPLORE_CACHE_LIMIT) {
-        const oldestKey = exploreCache.keys().next().value as string | undefined;
-        if (!oldestKey) break;
-        exploreCache.delete(oldestKey);
+    const key = filterSnapshotKey(filters, limit);
+    if (!readFilteredSnapshots().some((entry) => entry.key === key)) {
+        const loaded = await fetchExploreMix(filters, limit);
+        writeFilteredSnapshot(key, loaded.stations);
     }
-
-    return { data, fetchedAt };
+    try {
+        await syncDefaultCatalog();
+    } catch (error) {
+        const snapshot = readFilteredSnapshots().find((entry) => entry.key === key);
+        if (!snapshot) throw error;
+    }
+    const snapshot = readFilteredSnapshots().find((entry) => entry.key === key);
+    if (snapshot) return { data: snapshot.stations, fetchedAt: snapshot.updatedAt };
+    const catalog = readCatalog();
+    const matched =
+        catalog?.stations.filter((station) => stationMatchesFilters(station, filters)) ?? [];
+    if (!catalog || matched.length === 0) {
+        throw new RadioBrowserRequestError('Unable to load Radio Browser explorer');
+    }
+    return { data: matched.slice(0, limit), fetchedAt: catalog.updatedAt };
 }
 
 export async function searchStations(
@@ -591,6 +928,38 @@ async function loadFacets(): Promise<IRadioBrowserFacets> {
     };
 }
 
+function isFacetOption(value: unknown): value is IRadioFacetOption {
+    if (!value || typeof value !== 'object') return false;
+    const option = value as Partial<IRadioFacetOption>;
+    return (
+        typeof option.value === 'string' &&
+        typeof option.label === 'string' &&
+        typeof option.count === 'number'
+    );
+}
+
+export function peekFacets(): IRadioBrowserFacets | null {
+    if (facetsMemory !== undefined) return facetsMemory;
+    const parsed = readJsonStorage<Partial<IRadioBrowserFacets>>(FACETS_STORAGE_KEY);
+    if (!parsed) {
+        facetsMemory = null;
+        return null;
+    }
+    const countries = Array.isArray(parsed.countries) ? parsed.countries.filter(isFacetOption) : [];
+    const languages = Array.isArray(parsed.languages) ? parsed.languages.filter(isFacetOption) : [];
+    const tags = Array.isArray(parsed.tags) ? parsed.tags.filter(isFacetOption) : [];
+    facetsMemory =
+        countries.length + languages.length + tags.length > 0
+            ? { countries, languages, tags, partial: parsed.partial === true }
+            : null;
+    return facetsMemory;
+}
+
+function writeFacets(facets: IRadioBrowserFacets): void {
+    facetsMemory = facets;
+    writeJsonStorage(FACETS_STORAGE_KEY, facets);
+}
+
 let facetsProxySpec = '';
 
 export function getFacets(force = false): Promise<IRadioBrowserFacets> {
@@ -603,6 +972,7 @@ export function getFacets(force = false): Promise<IRadioBrowserFacets> {
         facetsPromise = loadFacets()
             .then((result) => {
                 if (result.partial) facetsPromise = null;
+                else writeFacets(result);
                 return result;
             })
             .catch((error) => {

@@ -39,6 +39,9 @@ const LOGIN_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 const LOGIN_WAIT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const LOGIN_CALLBACK_TIMEOUT: Duration = Duration::from_secs(30);
 const LOGIN_BASELINE_TIMEOUT: Duration = Duration::from_secs(6);
+/// WebView2 第一次 `GetCookies(null)` 经常返回空列表，过一会儿或先按地址读过才有内容。
+const COOKIE_READ_ATTEMPTS: u8 = 3;
+const COOKIE_READ_RETRY: Duration = Duration::from_millis(250);
 const LOGIN_PROFILE_ATTEMPTS: u8 = 3;
 const LOGIN_TOTAL_PROFILE_ATTEMPTS: usize = 12;
 const QQ_LOGIN_TIMEOUT: &str = "QQ_LOGIN_TIMEOUT";
@@ -426,6 +429,10 @@ fn is_expired_cookie(cookie: &Cookie<'static>) -> bool {
 /// 不逐地址调用 `cookies_for_url`：macOS（WKWebView）只返回域与地址精确相等的 Cookie，
 /// 读不到 `Domain=qq.com` 这类父域会话，而 QQ 音乐的 `qqmusic_key` 恰好写在父域上，
 /// 于是登录成功后仍被判为未登录。这里改为读取完整集合并按 RFC 6265 自行匹配域与路径。
+///
+/// Windows 上第一次 `cookies()`（`GetCookies(null)`）经常是空的，这时还没有已验证缓存，
+/// 页面会停在未登录。网易云用的是 `cookies_for_url`，那一次调用会把 Cookie 管理器唤醒，
+/// 所以切过去再回来，QQ 的整表读取就正常了。空结果时先按地址读一次再重读整表。
 async fn read_cookie_scopes(
     app: &AppHandle,
     include_logout_domain: bool,
@@ -437,17 +444,65 @@ async fn read_cookie_scopes(
         .chain(include_logout_domain.then_some("https://qq.com/"))
         .map(|origin| Url::parse(origin).map_err(|_| "internal origin invalid".to_string()))
         .collect::<Result<_, _>>()?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let all = window
+    let mut last_error = "读取 QQ 音乐会话失败".to_string();
+    for attempt in 0..COOKIE_READ_ATTEMPTS {
+        let window = window.clone();
+        let urls = urls.clone();
+        let last_attempt = attempt + 1 == COOKIE_READ_ATTEMPTS;
+        match tauri::async_runtime::spawn_blocking(move || {
+            load_cookie_scopes(window, &urls, last_attempt)
+        })
+        .await
+        .map_err(|_| "读取 QQ 音乐会话失败".to_string())?
+        {
+            // 整表里已经有任意 Cookie，说明管理器是醒的；没有 QQ 会话就是真的未登录。
+            Ok((false, scopes)) => return Ok(scopes),
+            Ok((true, scopes)) if last_attempt => return Ok(scopes),
+            Ok((true, _)) => {}
+            Err(error) if last_attempt => return Err(error),
+            Err(error) => last_error = error,
+        }
+        tokio::time::sleep(COOKIE_READ_RETRY).await;
+    }
+    Err(last_error)
+}
+
+/// 返回 `(整表仍为空, 各地址可见的 Cookie)`。
+fn load_cookie_scopes(
+    window: WebviewWindow,
+    urls: &[Url],
+    fallback_per_url: bool,
+) -> Result<(bool, Vec<Vec<Cookie<'static>>>), String> {
+    let mut all = window
+        .cookies()
+        .map_err(|_| "读取 QQ 音乐会话失败".to_string())?;
+    if all.is_empty() {
+        if let Some(url) = urls.first() {
+            let _ = window.cookies_for_url(url.clone());
+        }
+        all = window
             .cookies()
             .map_err(|_| "读取 QQ 音乐会话失败".to_string())?;
-        Ok(urls
-            .into_iter()
-            .map(|url| scope_cookies(&all, &url))
-            .collect())
-    })
-    .await
-    .map_err(|_| "读取 QQ 音乐会话失败".to_string())?
+    }
+    if !all.is_empty() {
+        return Ok((
+            false,
+            urls.iter().map(|url| scope_cookies(&all, url)).collect(),
+        ));
+    }
+    if !fallback_per_url {
+        return Ok((true, Vec::new()));
+    }
+    // 整表仍然为空时，用各地址自己的结果。父域 Cookie 在按地址读取时会被带上。
+    Ok((
+        true,
+        urls.iter()
+            .map(|url| match window.cookies_for_url(url.clone()) {
+                Ok(cookies) => scope_cookies(&cookies, url),
+                Err(_) => Vec::new(),
+            })
+            .collect(),
+    ))
 }
 
 /// 某个官方地址可见的 Cookie：域与路径按 RFC 6265 匹配，具体的音乐域优先于父域。

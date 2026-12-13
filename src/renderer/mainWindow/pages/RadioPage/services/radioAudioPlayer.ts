@@ -20,6 +20,7 @@ import { PlayerState } from '@common/constant';
 import { addToRadioHistory } from './radioHistory';
 
 export type RadioPlaybackState = 'idle' | 'buffering' | 'playing' | 'paused' | 'error';
+export type RadioPlayError = 'network' | 'decode' | 'unsupported' | 'blocked' | 'unsafe';
 
 const store = getDefaultStore();
 
@@ -38,6 +39,9 @@ export const radioCurrentStationAtom: PrimitiveAtom<IRadioBrowserMusicItem | nul
 export const radioPlaybackStateAtom: PrimitiveAtom<RadioPlaybackState> = atom(
     'idle' as RadioPlaybackState,
 );
+export const radioPlaybackErrorAtom: PrimitiveAtom<RadioPlayError | null> = atom(
+    null as RadioPlayError | null,
+);
 export const radioVolumeAtom: PrimitiveAtom<number> = atom(isNaN(savedVolume) ? 1 : savedVolume);
 export const radioPlaylistAtom: PrimitiveAtom<IRadioBrowserMusicItem[]> = atom(
     [] as IRadioBrowserMusicItem[],
@@ -49,6 +53,10 @@ export function useRadioCurrentStation(): IRadioBrowserMusicItem | null {
 
 export function useRadioPlaybackState(): RadioPlaybackState {
     return useAtomValue(radioPlaybackStateAtom);
+}
+
+export function useRadioPlaybackError(): RadioPlayError | null {
+    return useAtomValue(radioPlaybackErrorAtom);
 }
 
 export function useRadioVolume(): number {
@@ -76,6 +84,7 @@ class RadioAudioPlayer {
 
         this.audio.onplaying = () => {
             this.reconnects = 0;
+            store.set(radioPlaybackErrorAtom, null);
             store.set(radioPlaybackStateAtom, 'playing');
             const station = store.get(radioCurrentStationAtom);
             if (station) {
@@ -105,6 +114,7 @@ class RadioAudioPlayer {
 
     async play(station: IRadioBrowserMusicItem): Promise<void> {
         if (!isSafeRadioRemoteUrl(station.url)) {
+            store.set(radioPlaybackErrorAtom, 'unsafe');
             store.set(radioPlaybackStateAtom, 'error');
             throw new Error('Unsafe radio stream URL');
         }
@@ -122,8 +132,12 @@ class RadioAudioPlayer {
             trackPlayer.pause();
         }
 
+        const previous = store.get(radioCurrentStationAtom);
         store.set(radioCurrentStationAtom, station);
         store.set(radioPlaybackStateAtom, 'buffering');
+        if (!previous || previous.id !== station.id) {
+            store.set(radioPlaybackErrorAtom, null);
+        }
 
         const rawUrl = station.url;
         const hlsStream = this.isHls(rawUrl, station);
@@ -135,13 +149,18 @@ class RadioAudioPlayer {
                 manifestLoadingMaxRetry: 4,
                 levelLoadingMaxRetry: 4,
                 fragLoadingMaxRetry: 6,
+                xhrSetup: (xhr, url) => {
+                    if (isLocalForwarderUrl(url)) return;
+                    const proxied = radioPlaybackUrl(url);
+                    if (proxied !== url) xhr.open('GET', proxied, true);
+                },
             });
             this.hls.attachMedia(this.audio);
             this.hls.once(Hls.Events.MANIFEST_PARSED, () => {
                 if (this.loadSessionId !== sessionId) return;
-                this.audio.play().catch(() => {
+                this.audio.play().catch((err: unknown) => {
                     if (this.loadSessionId === sessionId) {
-                        this.scheduleReconnect();
+                        this.scheduleReconnect(err);
                     }
                 });
             });
@@ -157,21 +176,22 @@ class RadioAudioPlayer {
                 }
                 this.scheduleReconnect();
             });
-            this.hls.loadSource(rawUrl);
+            this.hls.loadSource(radioPlaybackUrl(rawUrl));
             return;
         }
 
-        const finalUrl = proxiedRadioUrl(rawUrl);
+        const finalUrl = radioPlaybackUrl(rawUrl);
 
         this.audio.src = finalUrl;
         try {
             await this.audio.play();
             if (this.loadSessionId === sessionId) {
+                store.set(radioPlaybackErrorAtom, null);
                 store.set(radioPlaybackStateAtom, 'playing');
             }
         } catch (err) {
             if (this.loadSessionId === sessionId) {
-                this.scheduleReconnect();
+                this.scheduleReconnect(err);
                 throw err;
             }
         }
@@ -188,7 +208,8 @@ class RadioAudioPlayer {
             if (musicStore.get(playerStateAtom) === PlayerState.Playing) {
                 trackPlayer.pause();
             }
-            this.audio.play().catch(() => {
+            this.audio.play().catch((err: unknown) => {
+                store.set(radioPlaybackErrorAtom, describePlayError(err, this.audio));
                 store.set(radioPlaybackStateAtom, 'error');
             });
         }
@@ -234,6 +255,7 @@ class RadioAudioPlayer {
         this.audio.removeAttribute('src');
         this.audio.load();
         store.set(radioPlaybackStateAtom, 'idle');
+        store.set(radioPlaybackErrorAtom, null);
         store.set(radioCurrentStationAtom, null);
     }
 
@@ -259,10 +281,11 @@ class RadioAudioPlayer {
         void this.play(station);
     }
 
-    private scheduleReconnect(): void {
+    private scheduleReconnect(err?: unknown): void {
         const station = store.get(radioCurrentStationAtom);
         const state = store.get(radioPlaybackStateAtom);
         if (!station || state === 'idle' || state === 'paused') return;
+        store.set(radioPlaybackErrorAtom, describePlayError(err, this.audio));
         if (this.reconnects >= 3) {
             store.set(radioPlaybackStateAtom, 'error');
             return;
@@ -294,13 +317,36 @@ class RadioAudioPlayer {
     }
 }
 
-function proxiedRadioUrl(rawUrl: string): string {
+function describePlayError(err: unknown, audio: HTMLAudioElement): RadioPlayError {
+    const code = audio.error?.code;
+    if (code === 3) return 'decode';
+    if (code === 4) return 'unsupported';
+    if (err instanceof DOMException) {
+        if (err.name === 'NotAllowedError') return 'blocked';
+        if (err.name === 'NotSupportedError') return 'unsupported';
+    }
+    return 'network';
+}
+
+function isLocalForwarderUrl(url: string): boolean {
+    try {
+        const parsed = new URL(url);
+        return parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
+    } catch {
+        return false;
+    }
+}
+
+export function radioPlaybackUrl(rawUrl: string): string {
     const forwarded = requestForwarder.isProxyRequired(rawUrl)
         ? requestForwarder.buildProxyUrl(rawUrl, undefined, true)
         : rawUrl;
-    if (!forwarded.startsWith('http://127.0.0.1:')) return forwarded;
-    const joiner = forwarded.includes('?') ? '&' : '?';
-    return `${forwarded}${joiner}proxy=${encodeURIComponent(getRadioProxySpec())}`;
+    if (!isLocalForwarderUrl(forwarded)) return forwarded;
+    const parsed = new URL(forwarded);
+    if (!parsed.searchParams.has('proxy')) {
+        parsed.searchParams.set('proxy', getRadioProxySpec());
+    }
+    return parsed.toString();
 }
 
 export const radioAudioPlayer = new RadioAudioPlayer();

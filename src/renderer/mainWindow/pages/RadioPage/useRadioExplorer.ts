@@ -5,6 +5,8 @@ import type { IRadioBrowserMusicItem } from '@common/radioBrowser';
 import {
     getExploreStations,
     getFacets,
+    peekExploreStations,
+    peekFacets,
     searchStations,
     type IRadioBrowserFacets,
     type IRadioStationFilters,
@@ -27,20 +29,26 @@ export function useRadioExplorer(filters: IRadioStationFilters) {
 
     const loadStations = useCallback(async (forceGeneration?: number) => {
         const generation = forceGeneration ?? ++generationRef.current;
-        setStatus(RequestStatus.Pending);
+        const targetCount = isMobileApp()
+            ? 1200
+            : window.innerWidth < 1100 || window.innerHeight < 680
+              ? 800
+              : 1200;
+        const cached = peekExploreStations(filtersRef.current, targetCount);
+        if (cached && cached.data.length > 0) {
+            setStations(cached.data);
+            setStatus(RequestStatus.Done);
+        } else {
+            setStatus(RequestStatus.Pending);
+        }
         try {
-            const targetCount = isMobileApp()
-                ? 80
-                : window.innerWidth < 1100 || window.innerHeight < 680
-                  ? 800
-                  : 1200;
             const result = await getExploreStations(filtersRef.current, targetCount);
             if (generation !== generationRef.current) return;
             setStations(result.data);
             setStatus(RequestStatus.Done);
         } catch {
             if (generation !== generationRef.current) return;
-            setStatus(RequestStatus.Error);
+            if (!cached || cached.data.length === 0) setStatus(RequestStatus.Error);
         }
     }, []);
 
@@ -50,13 +58,21 @@ export function useRadioExplorer(filters: IRadioStationFilters) {
     }, [filterKey, proxyKey, loadStations]);
 
     const loadFacets = useCallback(async (force = false) => {
-        setFacetsStatus(RequestStatus.Pending);
+        const cached = peekFacets();
+        if (cached && (cached.countries.length > 0 || cached.tags.length > 0)) {
+            setFacets(cached);
+            setFacetsStatus(cached.partial ? RequestStatus.Error : RequestStatus.Done);
+        } else {
+            setFacetsStatus(RequestStatus.Pending);
+        }
         try {
             const result = await getFacets(force);
             setFacets(result);
             setFacetsStatus(result.partial ? RequestStatus.Error : RequestStatus.Done);
         } catch {
-            setFacetsStatus(RequestStatus.Error);
+            if (!cached || (cached.countries.length === 0 && cached.tags.length === 0)) {
+                setFacetsStatus(RequestStatus.Error);
+            }
         }
     }, []);
 

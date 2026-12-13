@@ -79,7 +79,19 @@
         "probe_progress": "Testing {{done}}/{{total}}",
         "probe_done": "{{bad}} cannot be played and were moved to the end",
         "probe_clear": "These stations can connect right now",
-        "unplayable": "Unavailable"
+        "probing_one": "Testing",
+        "playable": "Playable",
+        "unplayable": "Unavailable",
+        "play_failed": "Playback failed",
+        "play_retrying": "Reconnecting: {{reason}}",
+        "play_error_network": "Can't reach the stream. The address may be dead, or this network can't get there",
+        "play_error_decode": "The audio couldn't be decoded",
+        "play_error_unsupported": "This address isn't playable audio",
+        "play_error_blocked": "Playback was blocked. Press play again",
+        "play_error_unsafe": "The stream address isn't safe",
+        "filter_country": "Country",
+        "filter_tag": "Tag",
+        "filter_all": "All"
     },
     "search": {
         "placeholder": "Search songs, artists, albums...",

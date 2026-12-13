@@ -79,7 +79,19 @@
         "probe_progress": "正在測試 {{done}}/{{total}}",
         "probe_done": "{{bad}} 個聽不了，已經排到後面",
         "probe_clear": "這些電台現在都能連上",
-        "unplayable": "聽不了"
+        "probing_one": "測試中",
+        "playable": "可聽",
+        "unplayable": "聽不了",
+        "play_failed": "播放失敗",
+        "play_retrying": "正在重連：{{reason}}",
+        "play_error_network": "連不上直播，地址可能失效，或目前網路到不了",
+        "play_error_decode": "音訊解碼失敗",
+        "play_error_unsupported": "這個地址不是能播放的音訊",
+        "play_error_blocked": "系統攔住了播放，再點一次播放",
+        "play_error_unsafe": "播放地址不安全",
+        "filter_country": "國家",
+        "filter_tag": "分類",
+        "filter_all": "全部"
     },
     "search": {
         "placeholder": "搜尋歌曲、歌手、專輯...",

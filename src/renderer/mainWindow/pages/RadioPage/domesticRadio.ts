@@ -123,29 +123,83 @@ export async function loadDomesticChannels(): Promise<IDomesticChannel[]> {
     return channels;
 }
 
-const PROBE_KEY = 'domestic-radio-probe:v1';
+const PROBE_KEY = 'domestic-radio-probe:v2';
+const PROBE_KEY_V1 = 'domestic-radio-probe:v1';
 
-export function loadDomesticProbeVerdicts(): Record<string, 'ok' | 'bad'> {
+export type DomesticProbeVerdict = 'ok' | 'bad';
+
+export interface DomesticProbeMemory {
+    verdicts: Record<string, DomesticProbeVerdict>;
+    /** 上次测完后的电台 id 顺序。下次打开直接用，不用再测一遍。 */
+    order: string[];
+}
+
+function readVerdict(value: unknown): DomesticProbeVerdict | null {
+    return value === 'ok' || value === 'bad' ? value : null;
+}
+
+export function loadDomesticProbeMemory(): DomesticProbeMemory {
     try {
-        const raw = localStorage.getItem(PROBE_KEY);
-        if (!raw) return {};
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        const verdicts: Record<string, 'ok' | 'bad'> = {};
-        for (const [id, value] of Object.entries(parsed)) {
-            if (value === 'ok' || value === 'bad') verdicts[id] = value;
+        const current = localStorage.getItem(PROBE_KEY);
+        if (current) {
+            const parsed = JSON.parse(current) as {
+                verdicts?: Record<string, unknown>;
+                order?: unknown;
+            };
+            const verdicts: Record<string, DomesticProbeVerdict> = {};
+            for (const [id, value] of Object.entries(parsed.verdicts ?? {})) {
+                const verdict = readVerdict(value);
+                if (verdict) verdicts[id] = verdict;
+            }
+            const order = Array.isArray(parsed.order)
+                ? parsed.order.filter((id): id is string => typeof id === 'string')
+                : [];
+            return { verdicts, order };
         }
-        return verdicts;
+        const legacy = localStorage.getItem(PROBE_KEY_V1);
+        if (!legacy) return { verdicts: {}, order: [] };
+        const parsed = JSON.parse(legacy) as Record<string, unknown>;
+        const verdicts: Record<string, DomesticProbeVerdict> = {};
+        for (const [id, value] of Object.entries(parsed)) {
+            const verdict = readVerdict(value);
+            if (verdict) verdicts[id] = verdict;
+        }
+        return { verdicts, order: [] };
     } catch {
-        return {};
+        return { verdicts: {}, order: [] };
     }
 }
 
-export function saveDomesticProbeVerdicts(verdicts: Record<string, 'ok' | 'bad'>): void {
+export function saveDomesticProbeMemory(memory: DomesticProbeMemory): void {
     try {
-        localStorage.setItem(PROBE_KEY, JSON.stringify(verdicts));
+        localStorage.setItem(PROBE_KEY, JSON.stringify(memory));
     } catch {
         // 无痕模式只保留这次会话里的排序
     }
+}
+
+/** 听不了的排到后面，其余保持上次记住的顺序。 */
+export function orderDomesticChannels(
+    channels: IDomesticChannel[],
+    memory: DomesticProbeMemory,
+): IDomesticChannel[] {
+    const rank = new Map(memory.order.map((id, index) => [id, index]));
+    return channels
+        .map((item, index) => ({ item, index }))
+        .sort((left, right) => {
+            const leftBad = memory.verdicts[left.item.id] === 'bad' ? 1 : 0;
+            const rightBad = memory.verdicts[right.item.id] === 'bad' ? 1 : 0;
+            if (leftBad !== rightBad) return leftBad - rightBad;
+            const leftRank = rank.get(left.item.id);
+            const rightRank = rank.get(right.item.id);
+            if (leftRank != null && rightRank != null && leftRank !== rightRank) {
+                return leftRank - rightRank;
+            }
+            if (leftRank != null && rightRank == null) return -1;
+            if (leftRank == null && rightRank != null) return 1;
+            return left.index - right.index;
+        })
+        .map((entry) => entry.item);
 }
 
 function streamLooksPlayable(statusCode: number, contentType: string): boolean {

@@ -7,6 +7,7 @@ import { Marquee } from '../../ui/Marquee';
 import {
     radioAudioPlayer,
     useRadioCurrentStation,
+    useRadioPlaybackError,
     useRadioPlaybackState,
 } from '@renderer/mainWindow/pages/RadioPage/services/radioAudioPlayer';
 import {
@@ -23,9 +24,18 @@ export default function RadioPlayerBar() {
     const { t } = useTranslation();
     const station = useRadioCurrentStation();
     const radioState = useRadioPlaybackState();
+    const playError = useRadioPlaybackError();
     const isFavorite = useRadioIsFavorite(station ?? { platform: 'radio-browser', id: '' });
     const isPlaying = radioState === 'playing';
     const isBuffering = radioState === 'buffering';
+    const failed = radioState === 'error';
+    const statusText = failed
+        ? `${t('radio.play_failed')}${playError ? ` · ${t(`radio.play_error_${playError}`)}` : ''}`
+        : isBuffering && playError
+          ? t('radio.play_retrying', { reason: t(`radio.play_error_${playError}`) })
+          : isPlaying
+            ? t('radio.live')
+            : t('radio.title');
     const subtitle = station
         ? [
               formatCountryName(station.radioBrowser.countryCode, station.radioBrowser.country),
@@ -37,9 +47,18 @@ export default function RadioPlayerBar() {
 
     return (
         <footer className="l-player-bar l-radio-player-bar">
-            <div className="l-radio-player-bar__live" aria-hidden={!isPlaying}>
-                <span className={cn('l-radio-player-bar__live-dot', isPlaying && 'is-on')} />
-                <span>{isPlaying ? t('radio.live') : t('radio.title')}</span>
+            <div
+                className={cn('l-radio-player-bar__live', failed && 'is-error')}
+                aria-hidden={!isPlaying && !failed && !playError}
+            >
+                <span
+                    className={cn(
+                        'l-radio-player-bar__live-dot',
+                        isPlaying && 'is-on',
+                        failed && 'is-error',
+                    )}
+                />
+                <span>{statusText}</span>
             </div>
 
             <div className="l-player-bar__body">
