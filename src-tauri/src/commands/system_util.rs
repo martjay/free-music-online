@@ -42,8 +42,9 @@ pub fn exit_app(app: AppHandle) {
 }
 
 /// 一键更新的安装包暂存路径。
+/// 安卓写到应用缓存。系统临时目录在手机上经常不可写，下载会立刻失败。
 #[tauri::command]
-pub fn app_update_installer_path(version: String) -> Result<String, String> {
+pub fn app_update_installer_path(app: AppHandle, version: String) -> Result<String, String> {
     let safe: String = version
         .chars()
         .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
@@ -51,23 +52,53 @@ pub fn app_update_installer_path(version: String) -> Result<String, String> {
     if safe.is_empty() {
         return Err("版本号无效".to_string());
     }
-    let mut path = std::env::temp_dir();
-    path.push(format!("FreeMusicOnline-{safe}-setup.exe"));
-    Ok(path.to_string_lossy().to_string())
+    #[cfg(target_os = "android")]
+    {
+        let mut path = app.path().app_cache_dir().map_err(|err| err.to_string())?;
+        path.push("updates");
+        std::fs::create_dir_all(&path).map_err(|err| err.to_string())?;
+        path.push(format!("FreeMusicOnline-{safe}.apk"));
+        return Ok(path.to_string_lossy().to_string());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        let mut path = std::env::temp_dir();
+        path.push(format!("FreeMusicOnline-{safe}-setup.exe"));
+        Ok(path.to_string_lossy().to_string())
+    }
 }
 
-fn installer_is_exe(path: &std::path::Path) -> bool {
+fn file_starts_with(path: &std::path::Path, magic: &[u8; 2]) -> bool {
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(_) => return false,
     };
     let mut header = [0u8; 2];
-    std::io::Read::read_exact(&mut file, &mut header).is_ok() && &header == b"MZ"
+    std::io::Read::read_exact(&mut file, &mut header).is_ok() && header == *magic
+}
+
+#[cfg(not(target_os = "android"))]
+fn installer_is_exe(path: &std::path::Path) -> bool {
+    file_starts_with(path, b"MZ")
+}
+
+#[cfg(target_os = "android")]
+fn installer_is_apk(path: &std::path::Path) -> bool {
+    file_starts_with(path, b"PK")
 }
 
 #[tauri::command]
 pub fn app_update_installer_valid(installer_path: String) -> bool {
-    installer_is_exe(std::path::Path::new(&installer_path))
+    let path = std::path::Path::new(&installer_path);
+    #[cfg(target_os = "android")]
+    {
+        installer_is_apk(path)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        installer_is_exe(path)
+    }
 }
 
 /// 退出当前程序后打开安装包窗口。
@@ -78,29 +109,236 @@ pub fn app_update_installer_valid(installer_path: String) -> bool {
 #[tauri::command]
 pub fn apply_app_update(app: AppHandle, installer_path: String) -> Result<(), String> {
     let installer = std::path::PathBuf::from(&installer_path);
-    if !installer_is_exe(&installer) {
-        return Err("安装包不存在".to_string());
+    #[cfg(target_os = "android")]
+    {
+        if !installer_is_apk(&installer) {
+            return Err("安装包不存在".to_string());
+        }
+        return install_android_apk(&app, &installer);
     }
-    let extension = installer
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if extension != "exe" {
-        return Err("只能安装 exe 安装包".to_string());
+    #[cfg(not(target_os = "android"))]
+    {
+        if !installer_is_exe(&installer) {
+            return Err("安装包不存在".to_string());
+        }
+        let extension = installer
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if extension != "exe" {
+            return Err("只能安装 exe 安装包".to_string());
+        }
+
+        #[cfg(windows)]
+        {
+            launch_installer_elevated(&installer)?;
+            app.exit(0);
+            return Ok(());
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = app;
+            Err("仅支持在 Windows 上安装更新".to_string())
+        }
+    }
+}
+
+/// 用系统安装界面打开 APK。文件必须在应用缓存里，才能通过已有的 FileProvider 暴露。
+#[cfg(target_os = "android")]
+fn install_android_apk(app: &AppHandle, installer: &std::path::Path) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "没有主窗口".to_string())?;
+    let path = installer.to_string_lossy().into_owned();
+    let (tx, rx) = std::sync::mpsc::channel();
+    window
+        .with_webview(move |webview| {
+            webview.jni_handle().exec(move |env, activity, _webview| {
+                let result = launch_apk_installer(env, activity, &path);
+                let _ = tx.send(result);
+            });
+        })
+        .map_err(|err| err.to_string())?;
+    rx.recv_timeout(Duration::from_secs(8))
+        .map_err(|_| "打开安装界面超时".to_string())?
+}
+
+#[cfg(target_os = "android")]
+fn launch_apk_installer(
+    env: &mut jni::JNIEnv,
+    activity: &jni::objects::JObject,
+    path: &str,
+) -> Result<(), String> {
+    use jni::objects::{JObject, JString, JValue};
+
+    let jni_err = |err: jni::errors::Error| err.to_string();
+    let path_j = JObject::from(env.new_string(path).map_err(jni_err)?);
+    let file = env
+        .new_object(
+            "java/io/File",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&path_j)],
+        )
+        .map_err(jni_err)?;
+    let package_name = env
+        .call_method(activity, "getPackageName", "()Ljava/lang/String;", &[])
+        .map_err(jni_err)?
+        .l()
+        .map_err(jni_err)?;
+    let package_name = JString::from(package_name);
+    let package_name = env.get_string(&package_name).map_err(jni_err)?;
+    let package_name = package_name
+        .to_str()
+        .map_err(|err| err.to_string())?
+        .to_owned();
+    let authority = JObject::from(
+        env.new_string(format!("{package_name}.fileprovider"))
+            .map_err(jni_err)?,
+    );
+    let uri = env
+        .call_static_method(
+            "androidx/core/content/FileProvider",
+            "getUriForFile",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/io/File;)Landroid/net/Uri;",
+            &[
+                JValue::Object(activity),
+                JValue::Object(&authority),
+                JValue::Object(&file),
+            ],
+        )
+        .map_err(jni_err)?
+        .l()
+        .map_err(jni_err)?;
+
+    let action = env
+        .get_static_field(
+            "android/content/Intent",
+            "ACTION_VIEW",
+            "Ljava/lang/String;",
+        )
+        .map_err(jni_err)?
+        .l()
+        .map_err(jni_err)?;
+    let intent = env
+        .new_object(
+            "android/content/Intent",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&action)],
+        )
+        .map_err(jni_err)?;
+    let mime = JObject::from(
+        env.new_string("application/vnd.android.package-archive")
+            .map_err(jni_err)?,
+    );
+    env.call_method(
+        &intent,
+        "setDataAndType",
+        "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;",
+        &[JValue::Object(&uri), JValue::Object(&mime)],
+    )
+    .map_err(jni_err)?;
+    let grant = env
+        .get_static_field(
+            "android/content/Intent",
+            "FLAG_GRANT_READ_URI_PERMISSION",
+            "I",
+        )
+        .map_err(jni_err)?
+        .i()
+        .map_err(jni_err)?;
+    let new_task = env
+        .get_static_field("android/content/Intent", "FLAG_ACTIVITY_NEW_TASK", "I")
+        .map_err(jni_err)?
+        .i()
+        .map_err(jni_err)?;
+    env.call_method(
+        &intent,
+        "addFlags",
+        "(I)Landroid/content/Intent;",
+        &[JValue::Int(grant | new_task)],
+    )
+    .map_err(jni_err)?;
+
+    let version_class = env.find_class("android/os/Build$VERSION").map_err(jni_err)?;
+    let sdk = env
+        .get_static_field(version_class, "SDK_INT", "I")
+        .map_err(jni_err)?
+        .i()
+        .unwrap_or(0);
+    if sdk >= 26 {
+        let manager = env
+            .call_method(
+                activity,
+                "getPackageManager",
+                "()Landroid/content/pm/PackageManager;",
+                &[],
+            )
+            .map_err(jni_err)?
+            .l()
+            .map_err(jni_err)?;
+        let allowed = env
+            .call_method(&manager, "canRequestPackageInstalls", "()Z", &[])
+            .map_err(jni_err)?
+            .z()
+            .map_err(jni_err)?;
+        if !allowed {
+            let settings_action = env
+                .get_static_field(
+                    "android/provider/Settings",
+                    "ACTION_MANAGE_UNKNOWN_APP_SOURCES",
+                    "Ljava/lang/String;",
+                )
+                .map_err(jni_err)?
+                .l()
+                .map_err(jni_err)?;
+            let settings = env
+                .new_object(
+                    "android/content/Intent",
+                    "(Ljava/lang/String;)V",
+                    &[JValue::Object(&settings_action)],
+                )
+                .map_err(jni_err)?;
+            let package_uri_text = JObject::from(
+                env.new_string(format!("package:{package_name}"))
+                    .map_err(jni_err)?,
+            );
+            let package_uri = env
+                .call_static_method(
+                    "android/net/Uri",
+                    "parse",
+                    "(Ljava/lang/String;)Landroid/net/Uri;",
+                    &[JValue::Object(&package_uri_text)],
+                )
+                .map_err(jni_err)?
+                .l()
+                .map_err(jni_err)?;
+            env.call_method(
+                &settings,
+                "setData",
+                "(Landroid/net/Uri;)Landroid/content/Intent;",
+                &[JValue::Object(&package_uri)],
+            )
+            .map_err(jni_err)?;
+            env.call_method(
+                activity,
+                "startActivity",
+                "(Landroid/content/Intent;)V",
+                &[JValue::Object(&settings)],
+            )
+            .map_err(jni_err)?;
+            return Err("请先允许本应用安装未知来源应用，然后再点一次更新".to_string());
+        }
     }
 
-    #[cfg(windows)]
-    {
-        launch_installer_elevated(&installer)?;
-        app.exit(0);
-        return Ok(());
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = app;
-        Err("仅支持在 Windows 上安装更新".to_string())
-    }
+    env.call_method(
+        activity,
+        "startActivity",
+        "(Landroid/content/Intent;)V",
+        &[JValue::Object(&intent)],
+    )
+    .map_err(jni_err)?;
+    Ok(())
 }
 
 /// 用 runas 启动安装包，让系统弹出 UAC。用户取消授权时不退出当前程序。

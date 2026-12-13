@@ -6,8 +6,10 @@ import { CheckboxGroup } from '@renderer/mainWindow/components/ui/CheckboxGroup'
 import { syncKV } from '@renderer/common/kvStore';
 import appConfig from '@infra/appConfig/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
+import { getRuntimePlatform } from '@common/runtimePlatform';
 import {
     APP_RELEASES_URL,
+    appAndroidPackageUrl,
     appInstallerUrl,
     installerEndpoints,
 } from '@infra/systemUtil/common/constant';
@@ -37,6 +39,7 @@ export default function UpdateModal({ close, updateInfo }: UpdateModalProps) {
     const { version, changeLog, download } = updateInfo;
     const [phase, setPhase] = useState<UpdatePhase>('idle');
     const [percent, setPercent] = useState(0);
+    const [failHint, setFailHint] = useState('');
 
     const [skipChecked, setSkipChecked] = useState(
         () => syncKV.get('update.skipVersion') === version,
@@ -89,12 +92,17 @@ export default function UpdateModal({ close, updateInfo }: UpdateModalProps) {
         if (phase === 'downloading' || phase === 'installing') return;
         setPhase('downloading');
         setPercent(0);
+        setFailHint('');
         try {
-            const direct = (download ?? []).filter((item) => /\.exe($|\?)/i.test(item));
+            const android = getRuntimePlatform() === 'android';
+            const direct = (download ?? []).filter((item) =>
+                android ? /\.apk($|\?)/i.test(item) : /\.exe($|\?)/i.test(item),
+            );
             const useMirror = appConfig.getConfigByKey('normal.useGithubMirror') !== false;
             const hasProxy =
                 (await tauriInvoke<boolean>('system_proxy_enabled').catch(() => false)) === true;
-            const base = direct[0] || appInstallerUrl(version);
+            const base =
+                direct[0] || (android ? appAndroidPackageUrl(version) : appInstallerUrl(version));
             const candidates = installerEndpoints(base, useMirror, hasProxy);
             const path = await tauriInvoke<string>('app_update_installer_path', { version });
             if (!path) throw new Error('missing path');
@@ -126,7 +134,9 @@ export default function UpdateModal({ close, updateInfo }: UpdateModalProps) {
             setPhase('installing');
             clearPendingUpdate();
             await tauriInvoke('apply_app_update', { installerPath: path });
-        } catch {
+        } catch (err) {
+            const message = err instanceof Error ? err.message : '';
+            setFailHint(message.includes('未知来源') ? message : '');
             setPhase('failed');
         }
     }, [download, phase, version]);
@@ -195,7 +205,7 @@ export default function UpdateModal({ close, updateInfo }: UpdateModalProps) {
                     </div>
                     <span>
                         {phase === 'failed'
-                            ? t('app.update_failed')
+                            ? failHint || t('app.update_failed')
                             : phase === 'installing'
                               ? t('app.update_installing')
                               : t('app.update_downloading', { percent })}

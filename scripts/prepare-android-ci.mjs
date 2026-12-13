@@ -165,6 +165,13 @@ function patchNetworkSecurityConfig() {
         throw new Error(`AndroidManifest.xml not found: ${manifestPath}`);
     }
     let manifest = fs.readFileSync(manifestPath, 'utf8');
+    const original = manifest;
+    if (!manifest.includes('android.permission.REQUEST_INSTALL_PACKAGES')) {
+        manifest = manifest.replace(
+            '<uses-permission android:name="android.permission.INTERNET" />',
+            '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
+        );
+    }
     if (!manifest.includes('android:networkSecurityConfig=')) {
         if (!manifest.includes('<application')) {
             throw new Error('Could not find <application tag in AndroidManifest.xml');
@@ -173,6 +180,8 @@ function patchNetworkSecurityConfig() {
             '<application',
             '<application\n        android:networkSecurityConfig="@xml/network_security_config"',
         );
+    }
+    if (manifest !== original) {
         fs.writeFileSync(manifestPath, manifest, 'utf8');
     }
     console.log('[prepare-android-ci] network_security_config injected');

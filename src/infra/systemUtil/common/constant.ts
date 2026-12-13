@@ -60,6 +60,15 @@ export function appInstallerUrl(version: string): string {
     return `https://github.com/${APP_UPDATE_REPO}/releases/download/v${version}/${appInstallerName(version)}`;
 }
 
+/** 安卓安装包文件名，和 CI 收集到的 APK 一致。 */
+export function appAndroidPackageName(version: string): string {
+    return `FreeMusicOnline_${version}.apk`;
+}
+
+export function appAndroidPackageUrl(version: string): string {
+    return `https://github.com/${APP_UPDATE_REPO}/releases/download/v${version}/${appAndroidPackageName(version)}`;
+}
+
 export interface InstallerEndpoint {
     url: string;
     proxy: 'system' | 'direct';
