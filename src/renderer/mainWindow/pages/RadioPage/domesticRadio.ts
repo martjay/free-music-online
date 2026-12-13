@@ -123,8 +123,68 @@ export async function loadDomesticChannels(): Promise<IDomesticChannel[]> {
     return channels;
 }
 
-function qingting(id: string): string {
-    return `https://lhttp.qtfm.cn/live/${id}/64k.mp3`;
+const PROBE_KEY = 'domestic-radio-probe:v1';
+
+export function loadDomesticProbeVerdicts(): Record<string, 'ok' | 'bad'> {
+    try {
+        const raw = localStorage.getItem(PROBE_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const verdicts: Record<string, 'ok' | 'bad'> = {};
+        for (const [id, value] of Object.entries(parsed)) {
+            if (value === 'ok' || value === 'bad') verdicts[id] = value;
+        }
+        return verdicts;
+    } catch {
+        return {};
+    }
+}
+
+export function saveDomesticProbeVerdicts(verdicts: Record<string, 'ok' | 'bad'>): void {
+    try {
+        localStorage.setItem(PROBE_KEY, JSON.stringify(verdicts));
+    } catch {
+        // 无痕模式只保留这次会话里的排序
+    }
+}
+
+function streamLooksPlayable(statusCode: number, contentType: string): boolean {
+    if (statusCode !== 200 && statusCode !== 206) return false;
+    const type = contentType.toLowerCase();
+    if (!type) return true;
+    if (type.includes('html') || type.includes('json') || type.includes('xml')) return false;
+    if (type.startsWith('text/') && !type.includes('mpegurl')) return false;
+    return true;
+}
+
+/** 只看响应头，确认这条直播现在拉得下来。 */
+export async function probeDomesticChannel(channel: IDomesticChannel): Promise<boolean> {
+    let url = channel.presetUrl ?? '';
+    if (!url) {
+        try {
+            const opened = await openDomesticChannel(channel);
+            url = opened.station.url;
+        } catch {
+            return false;
+        }
+    }
+    if (!url.startsWith('https://')) return false;
+    try {
+        const result = await tauriInvoke<{ statusCode: number; contentType: string }>(
+            'probe_media_url',
+            {
+                url,
+                headers: {
+                    'User-Agent':
+                        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                    Referer: 'https://music.163.com/',
+                },
+            },
+        );
+        return streamLooksPlayable(result?.statusCode ?? 0, result?.contentType ?? '');
+    } catch {
+        return false;
+    }
 }
 
 export async function openDomesticChannel(channel: IDomesticChannel): Promise<{
@@ -147,7 +207,10 @@ export async function openDomesticChannel(channel: IDomesticChannel): Promise<{
                   ? String(asRecord(data?.program)?.name)
                   : '';
         program = programName.trim();
-        url = playUrl.startsWith('https://') ? playUrl : qingting(channel.id);
+        if (!playUrl.startsWith('https://')) {
+            throw new Error('没有可播放地址');
+        }
+        url = playUrl;
     }
     const hls = url.toLowerCase().includes('.m3u8');
     return {

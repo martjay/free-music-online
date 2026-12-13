@@ -73,6 +73,14 @@
         "mobile_tab_charts": "排行",
         "mobile_tab_library": "我的"
     },
+    "radio": {
+        "probe": "批量測試",
+        "probe_stop": "停止測試",
+        "probe_progress": "正在測試 {{done}}/{{total}}",
+        "probe_done": "{{bad}} 個聽不了，已經排到後面",
+        "probe_clear": "這些電台現在都能連上",
+        "unplayable": "聽不了"
+    },
     "search": {
         "placeholder": "搜尋歌曲、歌手、專輯...",
         "history": "搜尋歷史",
@@ -420,7 +428,18 @@
             "col_platform": "來源",
             "cache_label": "快取",
             "cache_desc": "用於加速載入的暫存數據",
-            "clear_cache": "清空快取"
+            "clear_cache": "清空快取",
+            "rollback_label": "版本回退",
+            "rollback_desc": "新版本出問題時，安裝前面兩個正式版",
+            "rollback_button": "選擇版本",
+            "rollback_title": "回退版本",
+            "rollback_current": "目前是 v{{version}}",
+            "rollback_hint": "安裝會覆蓋現在的版本，並打開系統安裝介面。手機如果拒絕降級，先卸載再安裝",
+            "rollback_loading": "正在查找之前的版本",
+            "rollback_empty": "沒有找到更早的正式版",
+            "rollback_failed": "沒有查到歷史版本，可以稍後再試",
+            "rollback_retry": "重試",
+            "rollback_install": "一鍵安裝"
         },
         "language_name": {
             "zh-CN": "簡體中文",

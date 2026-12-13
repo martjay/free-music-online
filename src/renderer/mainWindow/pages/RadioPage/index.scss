@@ -203,6 +203,22 @@
         background: #38d6a2;
         border-color: transparent;
     }
+
+    button.is-probe {
+        margin-left: auto;
+        color: #38d6a2;
+    }
+
+    button:disabled {
+        opacity: 0.45;
+        cursor: default;
+    }
+}
+
+.p-radio-explorer__domestic-probe {
+    margin: 0;
+    color: rgba(255, 255, 255, 0.62);
+    font-size: 12px;
 }
 
 .p-radio-explorer__domestic-list {
@@ -237,6 +253,10 @@
     &.is-playing,
     &.is-active {
         background: rgba(56, 214, 162, 0.16);
+    }
+
+    &.is-unplayable {
+        opacity: 0.55;
     }
 }
 

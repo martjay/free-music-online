@@ -10,6 +10,7 @@ import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import i18n, { useLangNames } from '@infra/i18n/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
 import formatFileSize from '@common/formatFileSize';
+import { showModal } from '@renderer/mainWindow/components/ui/Modal/modalManager';
 
 /**
  * 常规设置
@@ -151,6 +152,19 @@ export function GeneralSection() {
                         ]}
                         onChange={setColumnsHidden}
                     />
+                }
+            />
+            <SettingRow
+                label={t('settings.general.rollback_label')}
+                description={t('settings.general.rollback_desc')}
+                control={
+                    <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => showModal('RollbackModal')}
+                    >
+                        {t('settings.general.rollback_button')}
+                    </Button>
                 }
             />
             <SettingRow

@@ -4,17 +4,15 @@ import Modal from '@renderer/mainWindow/components/ui/Modal';
 import { Button } from '@renderer/mainWindow/components/ui/Button';
 import { CheckboxGroup } from '@renderer/mainWindow/components/ui/CheckboxGroup';
 import { syncKV } from '@renderer/common/kvStore';
-import appConfig from '@infra/appConfig/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
-import { getRuntimePlatform } from '@common/runtimePlatform';
-import {
-    APP_RELEASES_URL,
-    appAndroidPackageUrl,
-    appInstallerUrl,
-    installerEndpoints,
-} from '@infra/systemUtil/common/constant';
+import { APP_RELEASES_URL } from '@infra/systemUtil/common/constant';
 import type { IUpdateInfo } from '@appTypes/infra/systemUtil';
 import { clearPendingUpdate } from '@renderer/mainWindow/common/updateNotice';
+import {
+    APP_UPDATE_TASK_ID,
+    applyDownloadedRelease,
+    downloadAppRelease,
+} from '@renderer/mainWindow/common/installRelease';
 import { tauriInvoke, tauriListen } from '@infra/tauriBridge/ipc';
 import './index.scss';
 
@@ -25,8 +23,6 @@ export interface UpdateModalProps {
 }
 
 type UpdatePhase = 'idle' | 'downloading' | 'installing' | 'failed';
-
-const UPDATE_TASK_ID = 'app-update';
 
 /**
  * UpdateModal — 软件更新提示弹窗（业务组件）
@@ -52,7 +48,7 @@ export default function UpdateModal({ close, updateInfo }: UpdateModalProps) {
         tauriListen<{ taskId: string; downloadedBytes: number; totalBytes?: number | null }>(
             'tauri-download-progress',
             (payload) => {
-                if (payload.taskId !== UPDATE_TASK_ID || !payload.totalBytes) return;
+                if (payload.taskId !== APP_UPDATE_TASK_ID || !payload.totalBytes) return;
                 const next = Math.min(
                     100,
                     Math.round((payload.downloadedBytes / payload.totalBytes) * 100),
@@ -94,46 +90,10 @@ export default function UpdateModal({ close, updateInfo }: UpdateModalProps) {
         setPercent(0);
         setFailHint('');
         try {
-            const android = getRuntimePlatform() === 'android';
-            const direct = (download ?? []).filter((item) =>
-                android ? /\.apk($|\?)/i.test(item) : /\.exe($|\?)/i.test(item),
-            );
-            const useMirror = appConfig.getConfigByKey('normal.useGithubMirror') !== false;
-            const hasProxy =
-                (await tauriInvoke<boolean>('system_proxy_enabled').catch(() => false)) === true;
-            const base =
-                direct[0] || (android ? appAndroidPackageUrl(version) : appInstallerUrl(version));
-            const candidates = installerEndpoints(base, useMirror, hasProxy);
-            const path = await tauriInvoke<string>('app_update_installer_path', { version });
-            if (!path) throw new Error('missing path');
-
-            let saved = false;
-            for (const candidate of candidates) {
-                try {
-                    await tauriInvoke('download_file', {
-                        taskId: UPDATE_TASK_ID,
-                        url: candidate.url,
-                        path,
-                        resume: false,
-                        proxy: candidate.proxy,
-                        connections: candidate.connections,
-                    });
-                    const valid = await tauriInvoke<boolean>('app_update_installer_valid', {
-                        installerPath: path,
-                    });
-                    if (!valid) continue;
-                    saved = true;
-                    break;
-                } catch {
-                    saved = false;
-                }
-            }
-            if (!saved) throw new Error('download failed');
-
+            const path = await downloadAppRelease(version, APP_UPDATE_TASK_ID, download);
             setPercent(100);
             setPhase('installing');
-            clearPendingUpdate();
-            await tauriInvoke('apply_app_update', { installerPath: path });
+            await applyDownloadedRelease(path);
         } catch (err) {
             const message = err instanceof Error ? err.message : '';
             setFailHint(message.includes('未知来源') ? message : '');
@@ -144,7 +104,7 @@ export default function UpdateModal({ close, updateInfo }: UpdateModalProps) {
     const handleClose = useCallback(() => {
         if (phase === 'installing') return;
         if (phase === 'downloading') {
-            tauriInvoke('download_cancel', { taskId: UPDATE_TASK_ID }).catch(() => {});
+            tauriInvoke('download_cancel', { taskId: APP_UPDATE_TASK_ID }).catch(() => {});
         }
         close();
     }, [close, phase]);

@@ -73,6 +73,14 @@
         "mobile_tab_charts": "Charts",
         "mobile_tab_library": "Library"
     },
+    "radio": {
+        "probe": "Test stations",
+        "probe_stop": "Stop testing",
+        "probe_progress": "Testing {{done}}/{{total}}",
+        "probe_done": "{{bad}} cannot be played and were moved to the end",
+        "probe_clear": "These stations can connect right now",
+        "unplayable": "Unavailable"
+    },
     "search": {
         "placeholder": "Search songs, artists, albums...",
         "history": "Search History",
@@ -423,7 +431,18 @@
             "col_platform": "Source",
             "cache_label": "Cache",
             "cache_desc": "Temporary data for faster loading",
-            "clear_cache": "Clear cache"
+            "clear_cache": "Clear cache",
+            "rollback_label": "Roll back",
+            "rollback_desc": "Install one of the two previous releases when a new version breaks",
+            "rollback_button": "Choose version",
+            "rollback_title": "Roll back",
+            "rollback_current": "Current version is v{{version}}",
+            "rollback_hint": "Installing replaces this version and opens the system installer. If a phone refuses the downgrade, uninstall first",
+            "rollback_loading": "Looking up previous versions",
+            "rollback_empty": "No earlier release was found",
+            "rollback_failed": "Could not load previous versions. Try again later",
+            "rollback_retry": "Retry",
+            "rollback_install": "Install"
         },
         "language_name": {
             "zh-CN": "Simplified Chinese",

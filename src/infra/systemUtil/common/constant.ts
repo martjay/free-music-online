@@ -7,6 +7,8 @@ export const APP_RELEASES_URL = `https://github.com/${APP_UPDATE_REPO}/releases/
 
 const VERSION_JSON_URL = `https://raw.githubusercontent.com/${APP_UPDATE_REPO}/main/release/version.json`;
 
+const RELEASES_API_URL = `https://api.github.com/repos/${APP_UPDATE_REPO}/releases?per_page=20`;
+
 const JSDELIVR_VERSION_URL = `https://cdn.jsdelivr.net/gh/${APP_UPDATE_REPO}@main/release/version.json`;
 
 /**
@@ -47,6 +49,32 @@ export function versionEndpoints(useMirror: boolean, hasSystemProxy: boolean): U
     }
     return [
         { url: VERSION_JSON_URL, proxy: 'direct' },
+        ...mirrors.map((url) => ({ url, proxy: 'direct' as const })),
+    ];
+}
+
+/** 发布列表。用来找到当前版本前面的正式版。 */
+export function githubReleaseEndpoints(
+    useMirror: boolean,
+    hasSystemProxy: boolean,
+): UpdateEndpoint[] {
+    const mirrors = GITHUB_MIRRORS.map((prefix) => `${prefix}${RELEASES_API_URL}`);
+    if (hasSystemProxy) {
+        const endpoints: UpdateEndpoint[] = [{ url: RELEASES_API_URL, proxy: 'system' }];
+        if (useMirror) {
+            endpoints.push(...mirrors.map((url) => ({ url, proxy: 'system' as const })));
+            endpoints.push(...mirrors.map((url) => ({ url, proxy: 'direct' as const })));
+        }
+        return endpoints;
+    }
+    if (useMirror) {
+        return [
+            ...mirrors.map((url) => ({ url, proxy: 'direct' as const })),
+            { url: RELEASES_API_URL, proxy: 'direct' },
+        ];
+    }
+    return [
+        { url: RELEASES_API_URL, proxy: 'direct' },
         ...mirrors.map((url) => ({ url, proxy: 'direct' as const })),
     ];
 }
