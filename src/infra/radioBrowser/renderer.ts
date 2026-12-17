@@ -16,7 +16,7 @@ const CACHE_TTL = 24 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT = 15_000;
 const MAX_SERVER_ATTEMPTS = 4;
 const CATALOG_STORAGE_KEY = 'radio-browser-catalog:v2';
-const FACETS_STORAGE_KEY = 'radio-browser-facets:v1';
+const FACETS_STORAGE_KEY = 'radio-browser-facets:v2';
 const FILTERED_STORAGE_KEY = 'radio-browser-filtered:v2';
 const CHANGE_PAGE_SIZE = 300;
 const MAX_CHANGE_PAGES = 6;
@@ -387,7 +387,6 @@ function mapStation(station: IRadioBrowserStation): IRadioBrowserMusicItem | nul
 function mapFacets(
     rows: IRadioBrowserFacetRecord[],
     valueKey: 'name' | 'iso_3166_1',
-    limit: number,
 ): IRadioFacetOption[] {
     if (!Array.isArray(rows)) return [];
 
@@ -398,8 +397,7 @@ function mapFacets(
             return { value, label: name || value, count: normalizeCount(row.stationcount) };
         })
         .filter((item) => item.value && item.label && item.count > 0)
-        .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
-        .slice(0, limit);
+        .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
 }
 
 function buildPath(pathname: string, params: Record<string, string | number | undefined>): string {
@@ -921,9 +919,9 @@ async function loadFacets(): Promise<IRadioBrowserFacets> {
         result.status === 'fulfilled' ? result.value : [];
 
     return {
-        countries: mapFacets(valueOrEmpty(results[0]), 'iso_3166_1', 250),
-        languages: mapFacets(valueOrEmpty(results[1]), 'name', 100),
-        tags: mapFacets(valueOrEmpty(results[2]), 'name', 100),
+        countries: mapFacets(valueOrEmpty(results[0]), 'iso_3166_1'),
+        languages: mapFacets(valueOrEmpty(results[1]), 'name'),
+        tags: mapFacets(valueOrEmpty(results[2]), 'name'),
         partial: results.some((result) => result.status === 'rejected'),
     };
 }
@@ -983,10 +981,9 @@ export function getFacets(force = false): Promise<IRadioBrowserFacets> {
     return facetsPromise;
 }
 
-const COUNTRY_TAG_STORAGE_KEY = 'radio-browser-country-tags:v1';
+const COUNTRY_TAG_STORAGE_KEY = 'radio-browser-country-tags:v2';
 const COUNTRY_TAG_TTL_MS = 24 * 60 * 60 * 1000;
 const COUNTRY_TAG_PAGE = 1000;
-const COUNTRY_TAG_MAX = 20000;
 
 interface ICountryTagCacheEntry {
     tags: IRadioFacetOption[];
@@ -1055,7 +1052,7 @@ export function getCountryTagCounts(countryCode: string): Promise<IRadioFacetOpt
 async function countCountryTags(countryCode: string): Promise<IRadioFacetOption[]> {
     const counts = new Map<string, { label: string; count: number }>();
     let offset = 0;
-    while (offset < COUNTRY_TAG_MAX) {
+    while (true) {
         const rows = await requestJson<IRadioBrowserStation[]>(
             buildPath('/json/stations/search', {
                 countrycode: countryCode,
@@ -1083,6 +1080,42 @@ async function countCountryTags(countryCode: string): Promise<IRadioFacetOption[
     }
     return [...counts.entries()]
         .map(([value, item]) => ({ value, label: item.label, count: item.count }))
-        .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
-        .slice(0, 24);
+        .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+}
+
+/** 按官方搜索接口取一页。不在本地截断总数，翻到短页才算结束。 */
+export async function loadStationPage(
+    filters: IRadioStationFilters,
+    page: number,
+    pageSize: number,
+): Promise<{ data: IRadioBrowserMusicItem[]; isEnd: boolean }> {
+    const offset = Math.max(0, page - 1) * pageSize;
+    let rows: IRadioBrowserStation[];
+    try {
+        rows = await requestJson<IRadioBrowserStation[]>(
+            buildStationSearchPath(filters, {
+                order: 'votes',
+                reverse: 'true',
+                offset,
+                limit: pageSize,
+            }),
+        );
+    } catch (error) {
+        if (isStaleCursor(error)) throw error;
+        rows = await requestJson<IRadioBrowserStation[]>(
+            buildStationSearchPath(filters, {
+                order: 'clickcount',
+                reverse: 'true',
+                offset,
+                limit: pageSize,
+            }),
+        );
+    }
+    if (!Array.isArray(rows)) {
+        throw new RadioBrowserRequestError('Invalid station list');
+    }
+    return {
+        data: rows.map(mapStation).filter((item): item is IRadioBrowserMusicItem => !!item),
+        isEnd: rows.length < pageSize,
+    };
 }

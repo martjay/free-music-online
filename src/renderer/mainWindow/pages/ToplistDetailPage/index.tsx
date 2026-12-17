@@ -27,6 +27,7 @@ import {
     OFFICIAL_CHART_PLATFORM,
     officialChartPlugin,
     playOfficialChart,
+    resolveOfficialChartDownloads,
 } from '../ToplistPage/officialCharts';
 import { MusicSheetHeader } from '../../components/ui/MusicSheetHeader';
 import { SongTable, type RowInteractionDetail } from '../../components/business/SongTable';
@@ -37,6 +38,8 @@ import { ListFooter } from '../../components/ui/ListFooter';
 import { StatusPlaceholder } from '../../components/ui/StatusPlaceholder';
 import { Button } from '../../components/ui/Button';
 import { CollectButton } from '../../components/business/CollectButton';
+import { CollectionDownloadButton } from '../../components/business/CollectionDownloadButton';
+import { loadEntireTopList } from '@renderer/mainWindow/core/collectionDownload';
 import { showContextMenu } from '../../components/ui/ContextMenu/contextMenuManager';
 import { showModal } from '../../components/ui/Modal/modalManager';
 import { useTopListDetail } from './useTopListDetail';
@@ -184,6 +187,18 @@ export default function ToplistDetailPage() {
                     >
                         {t('playlist.add_to_sheet_menu')}
                     </Button>
+                    <CollectionDownloadButton
+                        folderName={sheetItem.title || topListItem?.title || ''}
+                        tracks={isOfficialChart || !isEnd ? undefined : musicList}
+                        resolveTracks={
+                            isOfficialChart
+                                ? () => resolveOfficialChartDownloads(musicList)
+                                : !isEnd && topListItem
+                                  ? () => loadEntireTopList(topListItem)
+                                  : undefined
+                        }
+                        disabled={musicList.length === 0}
+                    />
                     {sheetItem ? (
                         <CollectButton
                             kind="chart"

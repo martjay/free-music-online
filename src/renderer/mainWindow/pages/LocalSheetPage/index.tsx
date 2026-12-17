@@ -27,6 +27,7 @@ import { SongToolbar } from '../../components/ui/SongToolbar';
 import { ListFooter } from '../../components/ui/ListFooter';
 import { StatusPlaceholder } from '../../components/ui/StatusPlaceholder';
 import { Button } from '../../components/ui/Button';
+import { CollectionDownloadButton } from '../../components/business/CollectionDownloadButton';
 import { showModal } from '../../components/ui/Modal/modalManager';
 import { showContextMenu } from '../../components/ui/ContextMenu/contextMenuManager';
 import './index.scss';
@@ -245,6 +246,11 @@ export default function LocalSheetPage() {
                     >
                         {t('playlist.add_to_sheet_menu')}
                     </Button>
+                    <CollectionDownloadButton
+                        folderName={headerSheet.title || ''}
+                        tracks={musicList}
+                        disabled={isEmpty}
+                    />
                 </SongToolbar>
             </div>
 

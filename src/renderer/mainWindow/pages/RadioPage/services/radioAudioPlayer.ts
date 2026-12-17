@@ -14,14 +14,27 @@ import { compositeKey } from '@common/mediaKey';
 import type { IRadioBrowserMusicItem } from '@common/radioBrowser';
 import { isSafeRadioRemoteUrl } from '@common/radioBrowser';
 import requestForwarder from '@infra/requestForwarder/renderer';
-import { getRadioProxySpec } from '@infra/radioBrowser/proxy';
+import {
+    getRadioProxySpec,
+    isRadioProxyRouteBroken,
+    setRadioProxyRouteBroken,
+} from '@infra/radioBrowser/proxy';
+import i18n from '@infra/i18n/renderer';
 import trackPlayer from '@renderer/mainWindow/core/trackPlayer';
+import { showToast } from '@renderer/mainWindow/components/ui/Toast';
 import { playerStateAtom, store as musicStore } from '@renderer/mainWindow/core/trackPlayer/store';
 import { PlayerState } from '@common/constant';
 import { addToRadioHistory } from './radioHistory';
 
 export type RadioPlaybackState = 'idle' | 'buffering' | 'playing' | 'paused' | 'error';
-export type RadioPlayError = 'network' | 'decode' | 'unsupported' | 'blocked' | 'unsafe';
+export type RadioPlayError =
+    | 'network'
+    | 'decode'
+    | 'unsupported'
+    | 'blocked'
+    | 'unsafe'
+    | 'proxy'
+    | 'proxy_direct';
 
 const store = getDefaultStore();
 
@@ -71,6 +84,16 @@ class RadioAudioPlayer {
     private reconnects = 0;
     private reconnectTimer = 0;
     private switching = false;
+    private lastSpec = 'direct';
+    private directFallback = false;
+    private sawProxyFailure = false;
+    private proxyRetryPending = false;
+    private hlsNetErrors = 0;
+    private notices = new Set<string>();
+    private audioContext: AudioContext | null = null;
+    private mediaSource: MediaElementAudioSourceNode | null = null;
+    private outputGain: GainNode | null = null;
+    private afterStop: (() => void) | null = null;
 
     constructor() {
         this.audio = new Audio();
@@ -84,7 +107,7 @@ class RadioAudioPlayer {
         };
 
         this.audio.onplaying = () => {
-            this.reconnects = 0;
+            this.noteRouteHealthy();
             store.set(radioPlaybackErrorAtom, null);
             store.set(radioPlaybackStateAtom, 'playing');
             const station = store.get(radioCurrentStationAtom);
@@ -113,12 +136,21 @@ class RadioAudioPlayer {
         };
     }
 
-    async play(station: IRadioBrowserMusicItem): Promise<void> {
+    async play(station: IRadioBrowserMusicItem, options?: { reconnect?: boolean }): Promise<void> {
         if (!isSafeRadioRemoteUrl(station.url)) {
             store.set(radioPlaybackErrorAtom, 'unsafe');
             store.set(radioPlaybackStateAtom, 'error');
             throw new Error('Unsafe radio stream URL');
         }
+
+        if (!options?.reconnect) {
+            this.reconnects = 0;
+            this.directFallback = false;
+            this.sawProxyFailure = false;
+            this.notices.clear();
+        }
+        this.proxyRetryPending = false;
+        this.hlsNetErrors = 0;
 
         const sessionId = ++this.loadSessionId;
         window.clearTimeout(this.reconnectTimer);
@@ -142,10 +174,12 @@ class RadioAudioPlayer {
 
         const rawUrl = station.url;
         const hlsStream = this.isHls(rawUrl, station);
-        const proxySpec = isDomesticStation(station) ? 'direct' : undefined;
+        const proxySpec = this.resolveSpec(station);
+        this.lastSpec = proxySpec;
 
         // 安卓系统播放器能直接播 m3u8。hls.js 的 Worker 在这个 WebView 里经常起不来。
         if (hlsStream && isMobileApp()) {
+            this.prepareCrossOrigin(rawUrl);
             this.audio.src = rawUrl;
             try {
                 await this.audio.play();
@@ -186,11 +220,21 @@ class RadioAudioPlayer {
             });
             this.hls.on(Hls.Events.ERROR, (_evt, data) => {
                 if (this.loadSessionId !== sessionId || !data.fatal) return;
-                if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+                if (
+                    data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+                    this.hlsNetErrors < 1 &&
+                    proxySpec !== 'direct'
+                ) {
+                    this.hlsNetErrors += 1;
+                    this.reconnects = 1;
+                    this.sawProxyFailure = true;
+                    this.notice('retry', 'radio.proxy_retry', 'warn');
+                    store.set(radioPlaybackErrorAtom, 'proxy');
+                    store.set(radioPlaybackStateAtom, 'buffering');
                     this.hls?.startLoad();
                     return;
                 }
-                if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                if (data.type === Hls.ErrorTypes.MEDIA_ERROR && proxySpec === 'direct') {
                     this.hls?.recoverMediaError();
                     return;
                 }
@@ -202,6 +246,7 @@ class RadioAudioPlayer {
 
         const finalUrl = radioPlaybackUrl(rawUrl, proxySpec);
 
+        this.prepareCrossOrigin(finalUrl);
         this.audio.src = finalUrl;
         try {
             await this.audio.play();
@@ -267,6 +312,7 @@ class RadioAudioPlayer {
 
     /** 退出电台或停止播放：立即释放音频和 Hls 资源并重置状态 */
     stop(): void {
+        this.afterStop?.();
         this.loadSessionId++;
         this.reconnects = 0;
         window.clearTimeout(this.reconnectTimer);
@@ -281,7 +327,12 @@ class RadioAudioPlayer {
 
     setVolume(volume: number): void {
         const clamped = Math.max(0, Math.min(1, volume));
-        this.audio.volume = clamped;
+        if (this.outputGain) {
+            this.outputGain.gain.value = clamped;
+            this.audio.volume = 1;
+        } else {
+            this.audio.volume = clamped;
+        }
         store.set(radioVolumeAtom, clamped);
         try {
             localStorage.setItem('radio.volume', String(clamped));
@@ -291,33 +342,148 @@ class RadioAudioPlayer {
     }
 
     getVolume(): number {
-        return this.audio.volume;
+        return this.outputGain ? this.outputGain.gain.value : this.audio.volume;
+    }
+
+    /** 把电台元素接进音频图，供内录取流。音量旋钮只影响喇叭，不压低录音。 */
+    captureGraph(): { context: AudioContext; source: MediaElementAudioSourceNode } {
+        if (this.audioContext && this.mediaSource) {
+            return { context: this.audioContext, source: this.mediaSource };
+        }
+        const context = new AudioContext();
+        const source = context.createMediaElementSource(this.audio);
+        const gain = context.createGain();
+        gain.gain.value = this.audio.volume;
+        this.audio.volume = 1;
+        source.connect(gain);
+        gain.connect(context.destination);
+        this.audioContext = context;
+        this.mediaSource = source;
+        this.outputGain = gain;
+        return { context, source };
+    }
+
+    canCaptureStream(): boolean {
+        if (this.hls) return true;
+        return isLocalForwarderUrl(this.audio.currentSrc || this.audio.src || '');
+    }
+
+    setStopHook(fn: (() => void) | null): void {
+        this.afterStop = fn;
     }
 
     replayCurrent(): void {
+        this.directFallback = false;
+        this.sawProxyFailure = false;
+        setRadioProxyRouteBroken(false);
         const station = store.get(radioCurrentStationAtom);
         const playback = store.get(radioPlaybackStateAtom);
-        if (!station || (playback !== 'playing' && playback !== 'buffering')) return;
+        if (!station || playback === 'idle' || playback === 'paused') return;
         void this.play(station);
+    }
+
+    private resolveSpec(station: IRadioBrowserMusicItem): string {
+        if (isDomesticStation(station) || this.directFallback || isRadioProxyRouteBroken()) {
+            return 'direct';
+        }
+        return getRadioProxySpec();
+    }
+
+    private noteRouteHealthy(): void {
+        const confirmedDirect = this.directFallback;
+        const station = store.get(radioCurrentStationAtom);
+        const wantedProxy = !!station && this.proxyWanted(station);
+        this.reconnects = 0;
+        this.directFallback = false;
+        if (confirmedDirect && wantedProxy) {
+            if (setRadioProxyRouteBroken(true)) {
+                showToast(i18n.t('radio.proxy_station_ok'), { type: 'info', duration: 5200 });
+            }
+            return;
+        }
+        if (this.lastSpec !== 'direct') {
+            this.sawProxyFailure = false;
+            setRadioProxyRouteBroken(false);
+        }
     }
 
     private scheduleReconnect(err?: unknown): void {
         const station = store.get(radioCurrentStationAtom);
         const state = store.get(radioPlaybackStateAtom);
         if (!station || state === 'idle' || state === 'paused') return;
-        store.set(radioPlaybackErrorAtom, describePlayError(err, this.audio));
-        if (this.reconnects >= 3) {
+        if (isAutoplayBlocked(err)) {
+            this.directFallback = false;
+            store.set(radioPlaybackErrorAtom, 'blocked');
             store.set(radioPlaybackStateAtom, 'error');
             return;
         }
+
+        const wantedProxy = this.proxyWanted(station);
+        const usedProxy = this.lastSpec !== 'direct';
+        if (wantedProxy && usedProxy && !this.directFallback) {
+            this.sawProxyFailure = true;
+            if (this.proxyRetryPending) return;
+            if (this.reconnects < 1) {
+                this.proxyRetryPending = true;
+                this.reconnects += 1;
+                this.notice('retry', 'radio.proxy_retry', 'warn');
+                store.set(radioPlaybackErrorAtom, 'proxy');
+                store.set(radioPlaybackStateAtom, 'buffering');
+                this.delayReplay(station, 700);
+                return;
+            }
+            this.directFallback = true;
+            this.reconnects = 0;
+            this.notice('fallback', 'radio.proxy_fallback', 'warn');
+            store.set(radioPlaybackErrorAtom, 'proxy_direct');
+            store.set(radioPlaybackStateAtom, 'buffering');
+            this.delayReplay(station, 400);
+            return;
+        }
+
+        store.set(radioPlaybackErrorAtom, describePlayError(err, this.audio));
+        if (this.directFallback || this.reconnects >= 3) {
+            this.finishAsStationFailure();
+            return;
+        }
         this.reconnects += 1;
+        store.set(radioPlaybackStateAtom, 'buffering');
+        this.delayReplay(station, 800 * this.reconnects);
+    }
+
+    private finishAsStationFailure(): void {
+        const blamedProxy = this.sawProxyFailure;
+        this.directFallback = false;
+        store.set(radioPlaybackStateAtom, 'error');
+        if (!blamedProxy) return;
+        this.notice('station', 'radio.station_unavailable', 'warn');
+    }
+
+    private delayReplay(station: IRadioBrowserMusicItem, delay: number): void {
+        const session = this.loadSessionId;
         window.clearTimeout(this.reconnectTimer);
-        const delay = 800 * this.reconnects;
         this.reconnectTimer = window.setTimeout(() => {
+            if (this.loadSessionId !== session) return;
             const current = store.get(radioCurrentStationAtom);
             if (!current || current.id !== station.id) return;
-            void this.play(current);
+            void this.play(current, { reconnect: true });
         }, delay);
+    }
+
+    private notice(kind: string, key: string, type: 'info' | 'warn'): void {
+        const station = store.get(radioCurrentStationAtom);
+        const token = `${station?.id ?? ''}:${kind}`;
+        if (this.notices.has(token)) return;
+        this.notices.add(token);
+        showToast(i18n.t(key), { type, duration: type === 'info' ? 5200 : 3600 });
+    }
+
+    private proxyWanted(station: IRadioBrowserMusicItem): boolean {
+        return !isDomesticStation(station) && getRadioProxySpec() !== 'direct';
+    }
+
+    private prepareCrossOrigin(url: string): void {
+        this.audio.crossOrigin = isLocalForwarderUrl(url) ? 'anonymous' : null;
     }
 
     private destroyHls(): void {
@@ -335,6 +501,10 @@ class RadioAudioPlayer {
             return url.includes('.m3u8');
         }
     }
+}
+
+function isAutoplayBlocked(err: unknown): boolean {
+    return err instanceof DOMException && err.name === 'NotAllowedError';
 }
 
 function describePlayError(err: unknown, audio: HTMLAudioElement): RadioPlayError {

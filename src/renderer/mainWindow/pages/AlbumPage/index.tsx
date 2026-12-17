@@ -13,6 +13,8 @@ import { ListFooter } from '../../components/ui/ListFooter';
 import { StatusPlaceholder } from '../../components/ui/StatusPlaceholder';
 import { Button } from '../../components/ui/Button';
 import { CollectButton } from '../../components/business/CollectButton';
+import { CollectionDownloadButton } from '../../components/business/CollectionDownloadButton';
+import { loadEntireAlbum } from '@renderer/mainWindow/core/collectionDownload';
 import { showContextMenu } from '../../components/ui/ContextMenu/contextMenuManager';
 import { showModal } from '../../components/ui/Modal/modalManager';
 import { artistRoute } from '../../routes';
@@ -147,6 +149,12 @@ export default function AlbumPage() {
                     >
                         {t('playlist.add_to_sheet_menu')}
                     </Button>
+                    <CollectionDownloadButton
+                        folderName={albumItem.title || ''}
+                        tracks={isEnd ? musicList : undefined}
+                        resolveTracks={isEnd ? undefined : () => loadEntireAlbum(albumItem)}
+                        disabled={musicList.length === 0 && requestStatus === RequestStatus.Pending}
+                    />
                     <CollectButton
                         kind="album"
                         target={{

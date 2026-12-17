@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router';
+import { useDownloadTasks } from '@infra/downloadManager/renderer';
 import { useLibraryEntries } from '@infra/library/renderer';
 import { useMusicSheetList, useStarredSheets } from '@infra/musicSheet/renderer';
 import systemUtil from '@infra/systemUtil/renderer';
@@ -53,6 +54,14 @@ export default function Sidebar() {
     const starredSheets = useStarredSheets();
     const libraryEntries = useLibraryEntries();
     const pendingUpdate = useAtomValue(pendingUpdateAtom);
+    const downloadTasks = useDownloadTasks();
+    const activeDownloadCount = downloadTasks.reduce(
+        (count, task) => (task.status === 'completed' ? count : count + 1),
+        0,
+    );
+    const downloadBusy = downloadTasks.some(
+        (task) => task.status === 'downloading' || task.status === 'pending',
+    );
 
     useEffect(() => {
         checkAppUpdate();
@@ -155,6 +164,13 @@ export default function Sidebar() {
                         route={RoutePaths.Download}
                         icon={Download}
                         text={t('download.title')}
+                        count={activeDownloadCount}
+                        busy={downloadBusy}
+                        title={
+                            activeDownloadCount > 0
+                                ? t('download.nav_busy', { count: activeDownloadCount })
+                                : undefined
+                        }
                         activeSegment={activeSegment}
                         navigate={navigate}
                     />
@@ -275,6 +291,8 @@ function NavItem({
     icon: Icon,
     text,
     count,
+    busy = false,
+    title,
     activeSegment,
     navigate,
 }: {
@@ -282,13 +300,24 @@ function NavItem({
     icon: LucideIcon;
     text: string;
     count?: number;
+    busy?: boolean;
+    title?: string;
     activeSegment: string;
     navigate: (to: string) => void;
 }) {
+    const className = [
+        'l-sidebar__nav-item',
+        activeSegment === route ? 'is-active' : '',
+        busy ? 'is-busy' : '',
+    ]
+        .filter(Boolean)
+        .join(' ');
+
     return (
         <button
-            className={`l-sidebar__nav-item${activeSegment === route ? ' is-active' : ''}`}
+            className={className}
             type="button"
+            title={title}
             onClick={() => navigate(`/${route}`)}
         >
             <Icon size={16} className="l-sidebar__nav-icon" />

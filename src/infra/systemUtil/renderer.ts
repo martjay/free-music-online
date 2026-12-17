@@ -46,6 +46,7 @@ interface IMod {
     app: {
         exitApp(): void;
         getCacheSize(): Promise<number>;
+        getCacheDirectory(): Promise<string>;
         clearCache(): void;
         checkUpdate(): Promise<IUpdateInfo>;
     };
@@ -86,6 +87,11 @@ class SystemUtilRenderer {
     /** 获取当前缓存大小（字节） */
     public getCacheSize(): Promise<number> {
         return mod.app.getCacheSize();
+    }
+
+    /** 实际使用的播放缓存目录 */
+    public getCacheDirectory(): Promise<string> {
+        return mod.app.getCacheDirectory();
     }
 
     /** 清除浏览器缓存 */

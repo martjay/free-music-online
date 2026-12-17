@@ -89,6 +89,7 @@ pub fn run() {
             ignore_mouse_event,
             log_entry,
             get_cache_size,
+            get_cache_directory,
             clear_cache,
             // 桌面歌词窗口
             sync_lyric_window,
@@ -112,6 +113,7 @@ pub fn run() {
             fs_copy_file,
             fs_read_dir,
             fs_rename,
+            fs_append_base64,
             // HTTP Request / Forwarder
             http_request,
             system_proxy_enabled,

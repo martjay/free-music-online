@@ -7,7 +7,7 @@ import {
     type MouseEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Download, FolderSearch } from 'lucide-react';
+import { Download, FolderSearch, Trash2 } from 'lucide-react';
 import { RequestStatus } from '@common/constant';
 import formatFileSize from '@common/formatFileSize';
 import { compositeKey } from '@common/mediaKey';
@@ -28,6 +28,7 @@ import { showToast } from '../../../../components/ui/Toast';
 import { ListFooter } from '../../../../components/ui/ListFooter';
 import { StatusPlaceholder } from '../../../../components/ui/StatusPlaceholder';
 import { showContextMenu } from '../../../../components/ui/ContextMenu/contextMenuManager';
+import { showModal } from '../../../../components/ui/Modal/modalManager';
 import './index.scss';
 
 const COMPLETED_COLUMN_WIDTHS = {
@@ -276,6 +277,18 @@ export function CompletedTab() {
                         }}
                     >
                         {t('download.check_files')}
+                    </Button>
+                    <Button
+                        variant="secondary"
+                        size="md"
+                        danger
+                        icon={<Trash2 size={16} />}
+                        disabled={isEmpty}
+                        onClick={() => {
+                            showModal('DeleteDownloadedModal', { tracks: musicList });
+                        }}
+                    >
+                        {t('download.delete_files')}
                     </Button>
                 </SongToolbar>
             </div>

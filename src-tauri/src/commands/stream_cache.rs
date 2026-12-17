@@ -27,10 +27,19 @@ const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 /// 缓存保留时长。
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+struct CacheLimits {
+    file: u64,
+    total: u64,
+}
+
 struct CacheState {
-    root: PathBuf,
+    root: Mutex<PathBuf>,
+    default_root: PathBuf,
+    limits: Mutex<CacheLimits>,
     /// 正在写入的缓存文件，避免同一首歌并发落盘。
     inflight: Mutex<Vec<PathBuf>>,
+    /// 测试目录不跟随用户设置切换。
+    pinned: bool,
 }
 
 static STATE: OnceLock<CacheState> = OnceLock::new();
@@ -51,8 +60,14 @@ pub(crate) fn ensure_test_root() -> PathBuf {
         let _ = fs::remove_dir_all(&root);
         let _ = fs::create_dir_all(&root);
         let _ = STATE.set(CacheState {
-            root: root.clone(),
+            root: Mutex::new(root.clone()),
+            default_root: root.clone(),
+            limits: Mutex::new(CacheLimits {
+                file: MAX_FILE_BYTES,
+                total: MAX_TOTAL_BYTES,
+            }),
             inflight: Mutex::new(Vec::new()),
+            pinned: true,
         });
         let _ = ROOT.set(root);
     });
@@ -61,27 +76,119 @@ pub(crate) fn ensure_test_root() -> PathBuf {
 
 /// 应用启动时准备缓存目录并回收旧文件。桌面端与移动端都启用。
 pub fn init(app: &AppHandle) {
-    let root = app
+    let default_root = app
         .path()
         .app_cache_dir()
         .map(|dir| dir.join(CACHE_DIR_NAME))
         .unwrap_or_else(|_| std::env::temp_dir().join(CACHE_DIR_NAME));
-    if fs::create_dir_all(&root).is_err() {
+    if fs::create_dir_all(&default_root).is_err() {
         return;
     }
-    prune(&root);
+    let limits = read_cache_limits();
+    let root = resolve_cache_root(&default_root);
+    prune(&root, &[], limits.total);
     let _ = STATE.set(CacheState {
-        root,
+        root: Mutex::new(root),
+        default_root,
+        limits: Mutex::new(limits),
         inflight: Mutex::new(Vec::new()),
+        pinned: false,
     });
+}
+
+/// 设置变更后切换目录并按新上限回收。测试里固定目录，不改。
+pub fn refresh_settings() {
+    let Some(state) = STATE.get() else {
+        return;
+    };
+    if state.pinned {
+        return;
+    }
+    let limits = read_cache_limits();
+    let next = resolve_cache_root(&state.default_root);
+    if let Ok(mut guard) = state.limits.lock() {
+        *guard = limits;
+    }
+    if let Ok(mut guard) = state.root.lock() {
+        if *guard != next && fs::create_dir_all(&next).is_ok() {
+            *guard = next;
+        }
+    }
+    prune_current();
+}
+
+pub fn playback_cache_dir() -> String {
+    cache_root()
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+fn read_cache_limits() -> CacheLimits {
+    let value = super::app_config::read_config_value();
+    let mb = value
+        .get("playMusic.cacheMaxMb")
+        .and_then(|item| item.as_u64())
+        .unwrap_or(512)
+        .clamp(64, 8192);
+    let total = mb.saturating_mul(1024 * 1024);
+    CacheLimits {
+        file: total.min(MAX_FILE_BYTES),
+        total,
+    }
+}
+
+fn resolve_cache_root(default_root: &Path) -> PathBuf {
+    let value = super::app_config::read_config_value();
+    let raw = value
+        .get("playMusic.cachePath")
+        .and_then(|item| item.as_str())
+        .unwrap_or("")
+        .trim();
+    if raw.is_empty() {
+        return default_root.to_path_buf();
+    }
+    let candidate = PathBuf::from(raw);
+    if !candidate.is_absolute() || candidate.is_file() {
+        return default_root.to_path_buf();
+    }
+    #[cfg(target_os = "android")]
+    {
+        let data = super::global_context::user_data_dir(None);
+        if !candidate.starts_with(&data) && !candidate.starts_with(default_root) {
+            return default_root.to_path_buf();
+        }
+    }
+    if fs::create_dir_all(&candidate).is_err() {
+        return default_root.to_path_buf();
+    }
+    candidate
+}
+
+fn cache_root() -> Option<PathBuf> {
+    let state = STATE.get()?;
+    state.root.lock().ok().map(|guard| guard.clone())
+}
+
+fn current_file_limit() -> u64 {
+    STATE
+        .get()
+        .and_then(|state| state.limits.lock().ok().map(|guard| guard.file))
+        .unwrap_or(MAX_FILE_BYTES)
+}
+
+fn current_total_limit() -> u64 {
+    STATE
+        .get()
+        .and_then(|state| state.limits.lock().ok().map(|guard| guard.total))
+        .unwrap_or(MAX_TOTAL_BYTES)
 }
 
 /// 播放缓存占用的字节。正在写的临时文件也算进去，设置页才能看到正在缓冲的歌。
 pub fn playback_cache_bytes() -> u64 {
-    let Some(state) = STATE.get() else {
+    let Some(root) = cache_root() else {
         return 0;
     };
-    directory_bytes(&state.root)
+    directory_bytes(&root)
 }
 
 /// 删掉播放缓存文件，并停掉还在往这些文件里写的下载。
@@ -89,16 +196,24 @@ pub fn clear_playback_cache() {
     if let Some(map) = LIVE.get() {
         let downloads = map
             .lock()
-            .map(|mut guard| guard.drain().map(|(_, download)| download).collect::<Vec<_>>())
+            .map(|mut guard| {
+                guard
+                    .drain()
+                    .map(|(_, download)| download)
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
         for download in downloads {
             download.mark_failed();
         }
     }
-    let Some(state) = STATE.get() else {
+    if STATE.get().is_none() {
+        return;
+    }
+    let Some(root) = cache_root() else {
         return;
     };
-    if let Ok(entries) = fs::read_dir(&state.root) {
+    if let Ok(entries) = fs::read_dir(&root) {
         for entry in entries.flatten() {
             let _ = fs::remove_file(entry.path());
         }
@@ -122,7 +237,22 @@ fn directory_bytes(dir: &Path) -> u64 {
 }
 
 /// 删除过期与超量的缓存，`.part` 残留一律清掉。
-fn prune(root: &Path) {
+fn prune_current() {
+    let Some(state) = STATE.get() else {
+        return;
+    };
+    let Some(root) = cache_root() else {
+        return;
+    };
+    let inflight = state
+        .inflight
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+    prune(&root, &inflight, current_total_limit());
+}
+
+fn prune(root: &Path, inflight: &[PathBuf], total_limit: u64) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
@@ -138,6 +268,9 @@ fn prune(root: &Path) {
         };
         match ext {
             "part" => {
+                if inflight.iter().any(|item| item == &path) {
+                    continue;
+                }
                 let _ = fs::remove_file(&path);
             }
             "bin" => {
@@ -157,13 +290,13 @@ fn prune(root: &Path) {
         }
     }
     let total: u64 = files.iter().map(|(_, len, _)| *len).sum();
-    if total <= MAX_TOTAL_BYTES {
+    if total <= total_limit {
         return;
     }
     files.sort_by_key(|(_, _, modified)| *modified);
     let mut remaining = total;
     for (path, len, _) in files {
-        if remaining <= MAX_TOTAL_BYTES {
+        if remaining <= total_limit {
             break;
         }
         let _ = fs::remove_file(&path);
@@ -197,10 +330,10 @@ fn cache_key(target: &Url, headers: &[(String, String)]) -> String {
 }
 
 fn cache_paths(key: &str) -> Option<(PathBuf, PathBuf)> {
-    let state = STATE.get()?;
+    let root = cache_root()?;
     Some((
-        state.root.join(format!("{key}.bin")),
-        state.root.join(format!("{key}.meta")),
+        root.join(format!("{key}.bin")),
+        root.join(format!("{key}.meta")),
     ))
 }
 
@@ -225,9 +358,7 @@ pub(crate) fn cacheable_whole_audio(mime: &str, total: u64) -> bool {
 
 fn looks_like_audio(mime: &str) -> bool {
     let lower = mime.to_ascii_lowercase();
-    lower.starts_with("audio/")
-        || lower.starts_with("video/mp4")
-        || lower.contains("octet-stream")
+    lower.starts_with("audio/") || lower.starts_with("video/mp4") || lower.contains("octet-stream")
 }
 
 /// 是否已经有完整缓存可以命中（不起 HTTP 响应）。
@@ -294,7 +425,11 @@ fn respond_cached(request: tiny_http::Request, mut file: File, file_len: u64, mi
         let mut headers = Vec::new();
         push_header(&mut headers, "Access-Control-Allow-Origin", "*");
         push_header(&mut headers, "Accept-Ranges", "bytes");
-        push_header(&mut headers, "Content-Range", &format!("bytes */{file_len}"));
+        push_header(
+            &mut headers,
+            "Content-Range",
+            &format!("bytes */{file_len}"),
+        );
         let response = tiny_http::Response::new(
             tiny_http::StatusCode(416),
             headers,
@@ -310,7 +445,12 @@ fn respond_cached(request: tiny_http::Request, mut file: File, file_len: u64, mi
     let (status, start, slice_len, content_range) = match parsed {
         ParsedByteRange::Single { start, end } => {
             let len = end - start + 1;
-            (206u16, start, len, Some(format!("bytes {start}-{end}/{file_len}")))
+            (
+                206u16,
+                start,
+                len,
+                Some(format!("bytes {start}-{end}/{file_len}")),
+            )
         }
         ParsedByteRange::Full | ParsedByteRange::Unsatisfiable => (200u16, 0, file_len, None),
     };
@@ -400,7 +540,9 @@ impl CacheWriter {
         if fs::rename(&self.part, &self.bin).is_err() {
             let _ = fs::remove_file(&self.part);
             let _ = fs::remove_file(&self.meta);
+            return;
         }
+        prune_current();
     }
 }
 
@@ -450,7 +592,14 @@ pub fn begin_write(
     if !method_is_get {
         return None;
     }
-    start_write(target, headers, content_type, total, covers_whole_file, "part")
+    start_write(
+        target,
+        headers,
+        content_type,
+        total,
+        covers_whole_file,
+        "part",
+    )
 }
 
 /// 一首歌正在下完整首。浏览器停下不读时，下载线程继续写文件；
@@ -538,7 +687,11 @@ impl LiveDownload {
     }
 
     pub fn mime(&self) -> String {
-        self.mime.lock().ok().map(|value| value.clone()).unwrap_or_default()
+        self.mime
+            .lock()
+            .ok()
+            .map(|value| value.clone())
+            .unwrap_or_default()
     }
 
     /// 响应头已经知道整首长度。读者可以开始从文件里给浏览器送数据。
@@ -560,10 +713,7 @@ impl LiveDownload {
             let Ok(guard) = self.lock.lock() else {
                 return false;
             };
-            let _ = self
-                .cv
-                .wait_timeout(guard, Duration::from_millis(200))
-                .ok();
+            let _ = self.cv.wait_timeout(guard, Duration::from_millis(200)).ok();
         }
         self.ready.load(Ordering::Acquire) && !self.failed.load(Ordering::Acquire)
     }
@@ -592,7 +742,10 @@ impl LiveDownload {
 
     fn remove_from_map(self: &Arc<Self>) {
         if let Ok(mut map) = live_map().lock() {
-            if map.get(&self.key).is_some_and(|item| Arc::ptr_eq(item, self)) {
+            if map
+                .get(&self.key)
+                .is_some_and(|item| Arc::ptr_eq(item, self))
+            {
                 map.remove(&self.key);
             }
         }
@@ -695,7 +848,7 @@ fn start_write(
         return None;
     }
     let total = total?;
-    if total == 0 || total > MAX_FILE_BYTES {
+    if total == 0 || total > current_file_limit() {
         return None;
     }
     let mime = content_type?;
@@ -872,7 +1025,10 @@ mod tests {
         let headers = vec![("Referer".to_string(), "x".to_string())];
         assert_ne!(cache_key(&url, &headers), cache_key(&other, &headers));
         let different_headers = vec![("Referer".to_string(), "y".to_string())];
-        assert_ne!(cache_key(&url, &headers), cache_key(&url, &different_headers));
+        assert_ne!(
+            cache_key(&url, &headers),
+            cache_key(&url, &different_headers)
+        );
     }
 
     #[test]

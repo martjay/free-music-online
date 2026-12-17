@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FolderOpen } from 'lucide-react';
 import { SettingsCard } from '../components/SettingsCard';
@@ -9,6 +9,16 @@ import { Toggle } from '@renderer/mainWindow/components/ui/Toggle';
 import { isMobileApp } from '@common/runtimePlatform';
 import { useConfigValue } from '@renderer/common/hooks/useConfigValue';
 import systemUtil from '@infra/systemUtil/renderer';
+import {
+    lockMagicDownload,
+    unlockMagicDownload,
+    useMagicDownloadUnlocked,
+} from '@renderer/mainWindow/core/magicDownload';
+
+const MAGIC_HOVER = '你不需要知道这是什么按钮';
+const MAGIC_PASSWORD = 'ma123456';
+const MAGIC_CLICKS = 6;
+const MAGIC_GAP_MS = 1200;
 
 /**
  * 下载设置
@@ -49,6 +59,39 @@ export function DownloadSection() {
     const handleOpenPath = useCallback(() => {
         systemUtil.openPath(effectiveDownloadPath);
     }, [effectiveDownloadPath]);
+
+    const magicUnlocked = useMagicDownloadUnlocked();
+    const magicClicks = useRef(0);
+    const magicLastClick = useRef(0);
+    const [magicPrompt, setMagicPrompt] = useState(false);
+    const [magicPassword, setMagicPassword] = useState('');
+    const [magicDenied, setMagicDenied] = useState(false);
+
+    const handleMagicClick = useCallback(() => {
+        const now = Date.now();
+        if (now - magicLastClick.current > MAGIC_GAP_MS) {
+            magicClicks.current = 0;
+        }
+        magicLastClick.current = now;
+        magicClicks.current += 1;
+        if (magicClicks.current >= MAGIC_CLICKS) {
+            magicClicks.current = 0;
+            setMagicPassword('');
+            setMagicDenied(false);
+            setMagicPrompt(true);
+        }
+    }, []);
+
+    const submitMagicPassword = useCallback(() => {
+        if (magicPassword.trim() === MAGIC_PASSWORD) {
+            unlockMagicDownload();
+            setMagicPrompt(false);
+            setMagicPassword('');
+            setMagicDenied(false);
+            return;
+        }
+        setMagicDenied(true);
+    }, [magicPassword]);
 
     const previewLimit = shortPreviewLimitSec ?? 65;
     const previewMinutes = Math.floor(previewLimit / 60);
@@ -198,6 +241,64 @@ export function DownloadSection() {
                             },
                         ]}
                     />
+                }
+            />
+            <SettingRow
+                label={t('settings.download.magic_label')}
+                control={
+                    <div className="p-setting__magic">
+                        {magicUnlocked ? (
+                            <>
+                                <span className="p-setting__magic-active">
+                                    {t('settings.download.magic_active')}
+                                </span>
+                                <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => {
+                                        lockMagicDownload();
+                                        setMagicPrompt(false);
+                                        setMagicPassword('');
+                                        setMagicDenied(false);
+                                    }}
+                                >
+                                    {t('settings.download.magic_lock')}
+                                </Button>
+                            </>
+                        ) : (
+                            <Button
+                                variant="secondary"
+                                size="sm"
+                                title={MAGIC_HOVER}
+                                onClick={handleMagicClick}
+                            >
+                                {t('settings.download.magic_label')}
+                            </Button>
+                        )}
+                        {!magicUnlocked && magicPrompt ? (
+                            <input
+                                className="p-setting__magic-input"
+                                type="password"
+                                autoFocus
+                                value={magicPassword}
+                                aria-invalid={magicDenied}
+                                onChange={(event) => {
+                                    setMagicPassword(event.target.value);
+                                    setMagicDenied(false);
+                                }}
+                                onKeyDown={(event) => {
+                                    if (event.key === 'Enter') {
+                                        submitMagicPassword();
+                                    }
+                                }}
+                            />
+                        ) : null}
+                        {magicDenied ? (
+                            <span className="p-setting__magic-denied">
+                                {t('settings.download.magic_denied')}
+                            </span>
+                        ) : null}
+                    </div>
                 }
             />
         </SettingsCard>

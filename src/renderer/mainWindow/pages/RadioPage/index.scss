@@ -434,6 +434,12 @@
         color: #07100f;
         background: #38d6a2;
     }
+
+    &.is-active.is-degraded {
+        border-color: #e2b15a;
+        color: #241a08;
+        background: #e2b15a;
+    }
 }
 
 .p-radio-explorer__proxy-mask {
@@ -584,6 +590,83 @@
     &--close:hover {
         background: #e81123 !important;
         color: #ffffff !important;
+    }
+}
+
+.p-radio-explorer__recordings {
+    display: flex;
+    flex-direction: column;
+
+    > header button.p-radio-explorer__rec-open {
+        display: inline-flex;
+        width: auto;
+        height: 28px;
+        align-items: center;
+        gap: 6px;
+        padding: 0 10px;
+        border-radius: 999px;
+        color: #38d6a2;
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+    }
+
+    > .p-radio-explorer__rec-path {
+        margin: 0;
+        padding: 8px 6px 0;
+        overflow: hidden;
+        color: rgba(255, 255, 255, 0.45);
+        font-size: 11px;
+        text-align: left;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .p-radio-explorer__rec-list {
+        max-height: 280px;
+
+        > div.is-current {
+            background: rgba(56, 214, 162, 0.16);
+        }
+    }
+}
+
+.p-radio-explorer__rec-player {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+
+    button {
+        display: grid;
+        width: 36px;
+        height: 36px;
+        place-items: center;
+        border: 0;
+        border-radius: 50%;
+        background: #38d6a2;
+        color: #07100f;
+        cursor: pointer;
+
+        &:disabled {
+            opacity: 0.35;
+            cursor: default;
+        }
+    }
+
+    input[type='range'] {
+        width: 100%;
+        accent-color: #38d6a2;
+    }
+
+    span {
+        color: rgba(255, 255, 255, 0.7);
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
     }
 }
 
@@ -1129,9 +1212,18 @@
     }
 }
 
+.p-radio-explorer__rec-time {
+    min-width: 5ch;
+    color: #ff8d8d;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.04em;
+}
+
 .p-radio-explorer__controls {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
     margin-top: 14px;
 
@@ -1158,10 +1250,27 @@
             transform: translateY(-1px);
         }
 
+        &:disabled {
+            opacity: 0.35;
+            cursor: default;
+            transform: none;
+        }
+
         &.is-active {
             border-color: rgba(245, 158, 11, 0.6);
             background: rgba(245, 158, 11, 0.2);
             color: #f59e0b;
+        }
+
+        &.is-recording {
+            border-color: rgba(255, 90, 106, 0.7);
+            color: #ff5a6a;
+
+            &:hover {
+                border-color: #ff5a6a;
+                background: rgba(255, 90, 106, 0.16);
+                color: #ff5a6a;
+            }
         }
 
         &:active {
@@ -1414,6 +1523,86 @@
 .p-radio-explorer.is-world .p-radio-explorer__attribution {
     bottom: 118px;
     z-index: 5;
+}
+
+.p-radio-explorer__pager {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    flex-shrink: 0;
+    color: rgba(255, 255, 255, 0.72);
+    font-size: 13px;
+}
+
+.p-radio-explorer__pager-status {
+    flex: 0 0 auto;
+}
+
+.p-radio-explorer__pager-pages {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.p-radio-explorer__pager button,
+.p-radio-explorer__pager select,
+.p-radio-explorer__pager input {
+    height: 32px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+    color: #ffffff;
+    font-size: 13px;
+}
+
+.p-radio-explorer__pager-pages button {
+    min-width: 32px;
+    padding: 0 8px;
+    cursor: pointer;
+}
+
+.p-radio-explorer__pager-pages button.is-active {
+    color: #07100f;
+    background: #38d6a2;
+    border-color: #38d6a2;
+}
+
+.p-radio-explorer__pager button:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+.p-radio-explorer__pager-gap {
+    padding: 0 2px;
+}
+
+.p-radio-explorer__pager-size,
+.p-radio-explorer__pager-jump {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.p-radio-explorer__pager select,
+.p-radio-explorer__pager input {
+    padding: 0 8px;
+}
+
+.p-radio-explorer__pager input {
+    width: 64px;
+}
+
+.p-radio-explorer__pager-jump button {
+    padding: 0 10px;
+    cursor: pointer;
+}
+
+.p-radio-explorer__filter-note {
+    align-self: center;
+    color: rgba(255, 255, 255, 0.55);
+    font-size: 12px;
 }
 
 .p-radio-explorer__world-filters {
@@ -1792,8 +1981,13 @@
         gap: 0;
     }
 
+    .p-radio-explorer__pager {
+        width: 100%;
+    }
+
     .p-radio-explorer__search-panel,
     .p-radio-explorer__favorites,
+    .p-radio-explorer__recordings,
     .p-radio-explorer__history-drawer {
         position: relative;
         top: auto;

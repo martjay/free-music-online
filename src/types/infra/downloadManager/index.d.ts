@@ -81,6 +81,8 @@ export interface IAddDownloadParams {
     musicItem: IMusic.IMusicItem | IMusicItemSlim;
     /** 指定音质，默认取 download.defaultQuality */
     quality?: IMusic.IQualityKey;
+    /** 下载到下载目录下的这个子文件夹。空则仍放在下载根目录。 */
+    folderName?: string;
 }
 
 /** 下载任务状态变更事件 */

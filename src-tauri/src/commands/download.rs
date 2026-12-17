@@ -3,7 +3,9 @@
 // - 流式写盘（不缓冲整文件），支持 Range 断点续传（resume=true 时读已有文件大小）
 // - 进度事件：tauri-download-progress（约 500ms 节流）
 // - 取消：download_cancel 置位后最多 500ms 内中断（文件保留断点）
+// - 有数据时优先读取。连续 15 秒没有新数据则返回 stalled，调用方用已有临时文件续传
 // - 服务器不支持 Range（200 而非 206）时从头下载（truncate）
+// - 服务器返回 416 说明临时文件对不上当前链接，删掉后按这条链接重新下载
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -109,8 +111,14 @@ async fn download_inner(
         .await
         {
             Ok(result) => return Ok(result),
-            Err(ParallelFail::Cancelled) => return Err("cancelled".to_string()),
-            Err(ParallelFail::RetrySingle) => {}
+            Err(ParallelFail::Cancelled) => {
+                // 分段文件按总长度预分配，取消后长度不能当成已下载。
+                let _ = tokio::fs::remove_file(path).await;
+                return Err("cancelled".to_string());
+            }
+            Err(ParallelFail::RetrySingle) => {
+                let _ = tokio::fs::remove_file(path).await;
+            }
         }
     }
 
@@ -124,32 +132,44 @@ async fn download_inner(
     .build()
     .map_err(|e| e.to_string())?;
 
-    // 断点续传：以已有临时文件的实际大小为准
-    let mut existing: u64 = 0;
-    if resume {
-        if let Ok(meta) = tokio::fs::metadata(path).await {
-            if meta.is_file() {
-                existing = meta.len();
+    // 只在服务器用 206 承认“这是同一条链接的前半段”时才续传。
+    // 416 表示临时文件和当前链接对不上，删掉后整首重下，不能把它当成已经完成。
+    let mut allow_resume = resume;
+    let mut discarded_prefix = false;
+    let (mut response, existing) = loop {
+        let mut existing: u64 = 0;
+        if allow_resume {
+            if let Ok(meta) = tokio::fs::metadata(path).await {
+                if meta.is_file() {
+                    existing = meta.len();
+                }
             }
         }
-    }
 
-    let mut request = client.get(url);
-    if let Some(map) = &headers {
-        for (key, value) in map {
-            if let (Ok(name), Ok(val)) = (
-                reqwest::header::HeaderName::from_bytes(key.as_bytes()),
-                reqwest::header::HeaderValue::from_str(value),
-            ) {
-                request = request.header(name, val);
+        let mut request = client.get(url);
+        if let Some(map) = &headers {
+            for (key, value) in map {
+                if let (Ok(name), Ok(val)) = (
+                    reqwest::header::HeaderName::from_bytes(key.as_bytes()),
+                    reqwest::header::HeaderValue::from_str(value),
+                ) {
+                    request = request.header(name, val);
+                }
             }
         }
-    }
-    if existing > 0 {
-        request = request.header(reqwest::header::RANGE, format!("bytes={}-", existing));
-    }
+        if existing > 0 {
+            request = request.header(reqwest::header::RANGE, format!("bytes={}-", existing));
+        }
 
-    let mut response = request.send().await.map_err(|e| e.to_string())?;
+        let response = request.send().await.map_err(|e| e.to_string())?;
+        if response.status().as_u16() == 416 && existing > 0 && !discarded_prefix {
+            let _ = tokio::fs::remove_file(path).await;
+            allow_resume = false;
+            discarded_prefix = true;
+            continue;
+        }
+        break (response, existing);
+    };
 
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status().as_u16()));
@@ -199,6 +219,7 @@ async fn download_inner(
 
     let mut last_emit = Instant::now();
     let mut last_bytes = downloaded;
+    let mut idle_since = Instant::now();
 
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -206,14 +227,30 @@ async fn download_inner(
             return Err("cancelled".to_string());
         }
 
-        // 500ms 心跳与数据竞争：既保证取消及时生效，也避免读阻塞时无法取消
+        // biased：有数据时先读。只有这次读取还在等时才走心跳，避免把已经拿到的数据丢掉。
         let chunk_result = tokio::select! {
+            biased;
             result = response.chunk() => result,
             _ = tokio::time::sleep(Duration::from_millis(500)) => {
                 if cancel.load(Ordering::Relaxed) {
                     let _ = file.flush().await;
                     return Err("cancelled".to_string());
                 }
+                if idle_since.elapsed() >= Duration::from_secs(15) {
+                    let _ = file.flush().await;
+                    return Err("stalled".to_string());
+                }
+                last_bytes = downloaded;
+                last_emit = Instant::now();
+                let _ = app.emit(
+                    "tauri-download-progress",
+                    ProgressPayload {
+                        task_id: task_id.to_string(),
+                        downloaded_bytes: downloaded,
+                        total_bytes: total,
+                        speed: 0.0,
+                    },
+                );
                 continue;
             }
         };
@@ -222,6 +259,7 @@ async fn download_inner(
             Ok(Some(chunk)) => {
                 file.write_all(&chunk).await.map_err(|e| e.to_string())?;
                 downloaded += chunk.len() as u64;
+                idle_since = Instant::now();
 
                 let now = Instant::now();
                 let elapsed = now.duration_since(last_emit).as_secs_f64();
@@ -459,6 +497,7 @@ async fn download_range(
 
     let expected = end - start + 1;
     let mut received = 0u64;
+    let mut idle_since = Instant::now();
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(ParallelFail::Cancelled);
@@ -467,8 +506,14 @@ async fn download_range(
             return Err(ParallelFail::RetrySingle);
         }
         let chunk_result = tokio::select! {
+            biased;
             result = response.chunk() => result,
-            _ = tokio::time::sleep(Duration::from_millis(500)) => continue,
+            _ = tokio::time::sleep(Duration::from_millis(500)) => {
+                if idle_since.elapsed() >= Duration::from_secs(15) {
+                    return Err(ParallelFail::RetrySingle);
+                }
+                continue;
+            }
         };
         match chunk_result {
             Ok(Some(chunk)) => {
@@ -477,6 +522,7 @@ async fn download_range(
                     .map_err(|_| ParallelFail::RetrySingle)?;
                 received += chunk.len() as u64;
                 downloaded.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                idle_since = Instant::now();
             }
             Ok(None) => break,
             Err(_) => {

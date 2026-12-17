@@ -21,6 +21,7 @@ import { SongToolbar } from '../../components/ui/SongToolbar';
 import { ListFooter } from '../../components/ui/ListFooter';
 import { ListPagerBar } from '../../components/ui/ListPager';
 import { Button } from '../../components/ui/Button';
+import { CollectionDownloadButton } from '../../components/business/CollectionDownloadButton';
 import { showContextMenu } from '../../components/ui/ContextMenu/contextMenuManager';
 import { showModal } from '../../components/ui/Modal/modalManager';
 import { useSheetDetail } from './useSheetDetail';
@@ -153,6 +154,11 @@ export default function SheetPage() {
                     >
                         {t('playlist.add_to_sheet_menu')}
                     </Button>
+                    <CollectionDownloadButton
+                        folderName={sheetItem.title || ''}
+                        tracks={musicList}
+                        disabled={!listReady || musicList.length === 0}
+                    />
                     <Button
                         className="always-enabled"
                         variant="secondary"

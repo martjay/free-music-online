@@ -21,6 +21,8 @@ const defaultAppConfig: IAppConfig = {
     'playMusic.dislikeRules': '',
     'playMusic.startupAutoPlay': false,
     'playMusic.preventSleep': false,
+    'playMusic.cacheMaxMb': 512,
+    'playMusic.cachePath': '',
     'playMusic.autoCleanPlayed': false,
     'playMusic.addMusicPosition': 'top',
     'radio.bitrate': 'all',

@@ -1,10 +1,13 @@
 import type { ContextMenuEntry } from '../../ui/ContextMenu';
+import { showModal } from '../../ui/Modal/modalManager';
 import musicSheet from '@infra/musicSheet/renderer';
 import i18n from '@infra/i18n/renderer';
-import { Trash2 } from 'lucide-react';
+import { Download, Trash2 } from 'lucide-react';
+import { isMagicDownloadUnlocked } from '@renderer/mainWindow/core/magicDownload';
+import { loadEntireSheet } from '@renderer/mainWindow/core/collectionDownload';
 
 export interface StarredSheetMenuContext {
-    sheetItem: IMedia.IMediaBase;
+    sheetItem: IMusic.IMusicSheetItem;
 }
 
 /**
@@ -14,16 +17,30 @@ export interface StarredSheetMenuContext {
  */
 export function StarredSheetMenu(ctx: StarredSheetMenuContext): ContextMenuEntry[] {
     const { sheetItem } = ctx;
+    const entries: ContextMenuEntry[] = [];
 
-    return [
-        {
-            id: 'unstar',
-            icon: <Trash2 />,
-            label: i18n.t('playlist.unstar'),
-            danger: true,
+    if (isMagicDownloadUnlocked()) {
+        entries.push({
+            id: 'batch-download',
+            icon: <Download />,
+            label: i18n.t('download.batch'),
             onClick() {
-                musicSheet.unstarMusicSheet(sheetItem);
+                showModal('BatchDownloadModal', {
+                    folderName: sheetItem.title || '',
+                    loadTracks: () => loadEntireSheet(sheetItem),
+                });
             },
+        });
+    }
+
+    entries.push({
+        id: 'unstar',
+        icon: <Trash2 />,
+        label: i18n.t('playlist.unstar'),
+        danger: true,
+        onClick() {
+            musicSheet.unstarMusicSheet(sheetItem);
         },
-    ];
+    });
+    return entries;
 }

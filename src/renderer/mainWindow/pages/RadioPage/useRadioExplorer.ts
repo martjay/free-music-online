@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RequestStatus } from '@common/constant';
-import { isMobileApp } from '@common/runtimePlatform';
 import type { IRadioBrowserMusicItem } from '@common/radioBrowser';
 import {
-    getExploreStations,
     getFacets,
-    peekExploreStations,
+    loadStationPage,
     peekFacets,
     searchStations,
     type IRadioBrowserFacets,
@@ -15,47 +13,48 @@ import { useRadioProxy } from '@infra/radioBrowser/proxy';
 
 const EMPTY_FACETS: IRadioBrowserFacets = { countries: [], languages: [], tags: [] };
 
-export function useRadioExplorer(filters: IRadioStationFilters) {
+export function useRadioExplorer(filters: IRadioStationFilters, page: number, pageSize: number) {
     const [stations, setStations] = useState<IRadioBrowserMusicItem[]>([]);
+    const [isEnd, setIsEnd] = useState(false);
     const [facets, setFacets] = useState<IRadioBrowserFacets>(EMPTY_FACETS);
     const [status, setStatus] = useState<RequestStatus>(RequestStatus.Idle);
     const [facetsStatus, setFacetsStatus] = useState<RequestStatus>(RequestStatus.Idle);
     const generationRef = useRef(0);
     const filtersRef = useRef(filters);
     filtersRef.current = filters;
+    const pageRef = useRef(page);
+    pageRef.current = page;
+    const pageSizeRef = useRef(pageSize);
+    pageSizeRef.current = pageSize;
     const filterKey = JSON.stringify(filters);
     const proxy = useRadioProxy();
     const proxyKey = `${proxy.mode}\0${proxy.customUrl}`;
 
     const loadStations = useCallback(async (forceGeneration?: number) => {
         const generation = forceGeneration ?? ++generationRef.current;
-        const targetCount = isMobileApp()
-            ? 1200
-            : window.innerWidth < 1100 || window.innerHeight < 680
-              ? 800
-              : 1200;
-        const cached = peekExploreStations(filtersRef.current, targetCount);
-        if (cached && cached.data.length > 0) {
-            setStations(cached.data);
-            setStatus(RequestStatus.Done);
-        } else {
-            setStatus(RequestStatus.Pending);
-        }
+        setStatus(RequestStatus.Pending);
         try {
-            const result = await getExploreStations(filtersRef.current, targetCount);
+            const result = await loadStationPage(
+                filtersRef.current,
+                pageRef.current,
+                pageSizeRef.current,
+            );
             if (generation !== generationRef.current) return;
             setStations(result.data);
+            setIsEnd(result.isEnd);
             setStatus(RequestStatus.Done);
         } catch {
             if (generation !== generationRef.current) return;
-            if (!cached || cached.data.length === 0) setStatus(RequestStatus.Error);
+            setStations([]);
+            setIsEnd(true);
+            setStatus(RequestStatus.Error);
         }
     }, []);
 
     useEffect(() => {
         const generation = ++generationRef.current;
         loadStations(generation);
-    }, [filterKey, proxyKey, loadStations]);
+    }, [filterKey, page, pageSize, proxyKey, loadStations]);
 
     const loadFacets = useCallback(async (force = false) => {
         const cached = peekFacets();
@@ -82,6 +81,7 @@ export function useRadioExplorer(filters: IRadioStationFilters) {
 
     return {
         stations,
+        isEnd,
         facets,
         status,
         facetsStatus,

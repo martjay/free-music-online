@@ -28,6 +28,33 @@ function readState(): RadioProxyState {
 }
 
 let state = readState();
+let routeBroken = false;
+const routeListeners = new Set<(broken: boolean) => void>();
+
+/** 用户仍开着代理，但这次代理连不上，播放和测试先改走直连。 */
+export function isRadioProxyRouteBroken(): boolean {
+    return routeBroken;
+}
+
+export function setRadioProxyRouteBroken(broken: boolean): boolean {
+    if (routeBroken === broken) return false;
+    routeBroken = broken;
+    for (const listener of routeListeners) listener(routeBroken);
+    return true;
+}
+
+export function useRadioProxyRouteBroken(): boolean {
+    const [broken, setBroken] = useState(routeBroken);
+    useEffect(() => {
+        const listener = (next: boolean) => setBroken(next);
+        routeListeners.add(listener);
+        setBroken(routeBroken);
+        return () => {
+            routeListeners.delete(listener);
+        };
+    }, []);
+    return broken;
+}
 
 function commit(next: RadioProxyState): void {
     state = next;

@@ -40,11 +40,11 @@ export default function StarredSheetNavItem({
                 'StarredSheetMenu',
                 { x: e.clientX, y: e.clientY },
                 {
-                    sheetItem: { platform: item.platform, id: item.id },
+                    sheetItem: fullItem,
                 },
             );
         },
-        [item.platform, item.id],
+        [fullItem],
     );
 
     const longPressHandlers = useLongPressContextMenu(handleContextMenu);

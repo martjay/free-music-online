@@ -268,7 +268,10 @@ class DownloadStore {
         }
 
         const fileName = this.buildFileName(musicItem as IMusic.IMusicItem);
-        const filePath = joinPath(downloadPath, fileName);
+        const folderName = sanitizeFileName(params.folderName ?? '', 80);
+        const targetDir =
+            folderName && folderName !== '_' ? joinPath(downloadPath, folderName) : downloadPath;
+        const filePath = joinPath(targetDir, fileName);
         const now = Date.now();
         const id = nanoid();
 
@@ -719,17 +722,34 @@ class DownloadStore {
                 await ensureDir(parentDir);
             }
 
-            const result = await tauriInvoke<{
+            let result: {
                 contentType: string | null;
                 downloadedBytes: number;
                 totalBytes: number | null;
-            }>('download_file', {
-                taskId: task.id,
-                url: source.url,
-                path: task.tempPath,
-                headers,
-                resume: true,
-            });
+            } | null = null;
+            // 连接停住或中途断开时，保留临时文件再续传，不必等用户手动暂停再开始。
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+                if (attempt > 0) await delay(600);
+                if (this.isStale(task.id, generation)) return;
+                try {
+                    result = await tauriInvoke('download_file', {
+                        taskId: task.id,
+                        url: source.url,
+                        path: task.tempPath,
+                        headers,
+                        resume: true,
+                    });
+                    break;
+                } catch (err: any) {
+                    const message = err?.message ?? String(err);
+                    if (message.includes('cancelled')) return;
+                    if (this.isStale(task.id, generation)) return;
+                    const retryable =
+                        message.includes('stalled') || message.includes('incomplete:');
+                    if (!retryable || attempt === 2) throw err;
+                }
+            }
+            if (!result) return;
 
             if (this.isStale(task.id, generation)) return;
 
@@ -852,8 +872,7 @@ class DownloadStore {
         const task = data.tasks.find((t) => t.id === taskId);
         if (!task || task.status !== 'paused') return;
 
-        // 清空 mediaSource 强制延迟到执行时重新获取
-        task.mediaSource = null;
+        // 继续这一次已经选好的音质和链接。换链接再接在旧临时文件后面，会把两段不同的音频拼在一起。
         task.status = 'pending';
         task.error = null;
         task.updatedAt = Date.now();

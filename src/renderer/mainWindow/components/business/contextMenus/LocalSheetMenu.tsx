@@ -2,7 +2,8 @@ import type { ContextMenuEntry } from '../../ui/ContextMenu';
 import { showModal } from '../../ui/Modal/modalManager';
 import musicSheet from '@infra/musicSheet/renderer';
 import i18n from '@infra/i18n/renderer';
-import { Pencil, Trash2 } from 'lucide-react';
+import { Download, Pencil, Trash2 } from 'lucide-react';
+import { isMagicDownloadUnlocked } from '@renderer/mainWindow/core/magicDownload';
 
 export interface LocalSheetMenuContext {
     sheetId: string;
@@ -17,8 +18,23 @@ export interface LocalSheetMenuContext {
  */
 export function LocalSheetMenu(ctx: LocalSheetMenuContext): ContextMenuEntry[] {
     const { sheetId, sheetTitle } = ctx;
+    const entries: ContextMenuEntry[] = [];
 
-    return [
+    if (isMagicDownloadUnlocked()) {
+        entries.push({
+            id: 'batch-download',
+            icon: <Download />,
+            label: i18n.t('download.batch'),
+            onClick() {
+                showModal('BatchDownloadModal', {
+                    folderName: sheetTitle,
+                    loadTracks: () => musicSheet.getSheetTracks(sheetId),
+                });
+            },
+        });
+    }
+
+    entries.push(
         {
             id: 'rename',
             icon: <Pencil />,
@@ -44,5 +60,6 @@ export function LocalSheetMenu(ctx: LocalSheetMenuContext): ContextMenuEntry[] {
                 });
             },
         },
-    ];
+    );
+    return entries;
 }

@@ -260,7 +260,9 @@ fn launch_apk_installer(
     )
     .map_err(jni_err)?;
 
-    let version_class = env.find_class("android/os/Build$VERSION").map_err(jni_err)?;
+    let version_class = env
+        .find_class("android/os/Build$VERSION")
+        .map_err(jni_err)?;
     let sdk = env
         .get_static_field(version_class, "SDK_INT", "I")
         .map_err(jni_err)?
@@ -344,7 +346,7 @@ fn launch_apk_installer(
 /// 用 runas 启动安装包，让系统弹出 UAC。用户取消授权时不退出当前程序。
 #[cfg(windows)]
 fn launch_installer_elevated(installer: &std::path::Path) -> Result<(), String> {
-    use windows::core::{HSTRING, PCWSTR, w};
+    use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -532,6 +534,12 @@ pub fn log_entry(entry: serde_json::Value) {
 #[tauri::command]
 pub fn get_cache_size() -> u64 {
     super::stream_cache::playback_cache_bytes()
+}
+
+/// 实际使用的播放缓存目录。没单独设置时就是应用默认缓存目录。
+#[tauri::command]
+pub fn get_cache_directory() -> String {
+    super::stream_cache::playback_cache_dir()
 }
 
 /// 清掉已经落盘的播放缓存。不调用 WebView 的全量清理，安卓上那个接口会把进程打崩。
@@ -858,7 +866,10 @@ fn logical_window_size(window: &WebviewWindow) -> Option<(i32, i32, i32, i32)> {
 fn physical_size(window: &WebviewWindow, width: f64, height: f64) -> (i32, i32) {
     let scale = window.scale_factor().unwrap_or(1.0);
     let scale = if scale > 0.0 { scale } else { 1.0 };
-    ((width * scale).round() as i32, (height * scale).round() as i32)
+    (
+        (width * scale).round() as i32,
+        (height * scale).round() as i32,
+    )
 }
 
 fn clamp_to_work_area(

@@ -14,7 +14,10 @@ import { ListFooter } from '../../components/ui/ListFooter';
 import { StatusPlaceholder } from '../../components/ui/StatusPlaceholder';
 import { showContextMenu } from '../../components/ui/ContextMenu/contextMenuManager';
 import { albumRoute } from '../../routes';
+import { useMagicDownloadUnlocked } from '@renderer/mainWindow/core/magicDownload';
 import { CollectButton } from '../../components/business/CollectButton';
+import { CollectionDownloadButton } from '../../components/business/CollectionDownloadButton';
+import { loadEntireArtistMusic } from '@renderer/mainWindow/core/collectionDownload';
 import { ArtistHeader } from './ArtistHeader';
 import { useArtistWorks } from './useArtistWorks';
 import './index.scss';
@@ -145,6 +148,21 @@ export default function ArtistPage() {
         },
         [navigate],
     );
+    const albumDownloadUnlocked = useMagicDownloadUnlocked();
+    const handleAlbumContextMenu = useCallback(
+        (
+            item: IMusic.IMusicSheetItem,
+            event: { preventDefault: () => void; clientX: number; clientY: number },
+        ) => {
+            event.preventDefault();
+            showContextMenu(
+                'AlbumDownloadMenu',
+                { x: event.clientX, y: event.clientY },
+                { album: item as IAlbum.IAlbumItem },
+            );
+        },
+        [],
+    );
 
     const handleTabChange = (key: string) => {
         setActiveTab(key as IArtist.ArtistMediaType);
@@ -169,6 +187,18 @@ export default function ArtistPage() {
                 onPlayAll={handlePlayAll}
                 disabled={activeTab === 'music' && musicWorks.data.length === 0}
             >
+                {activeTab === 'music' ? (
+                    <CollectionDownloadButton
+                        folderName={artist.name || ''}
+                        tracks={
+                            musicWorks.isEnd ? (musicWorks.data as IMusic.IMusicItem[]) : undefined
+                        }
+                        resolveTracks={
+                            musicWorks.isEnd ? undefined : () => loadEntireArtistMusic(artist)
+                        }
+                        disabled={musicWorks.data.length === 0}
+                    />
+                ) : null}
                 <CollectButton
                     kind="artist"
                     starLabel={t('playlist.star_artist')}
@@ -231,6 +261,9 @@ export default function ArtistPage() {
                         requestStatus={albumWorks.requestStatus}
                         onRetry={albumWorks.retry}
                         onItemClick={handleAlbumClick}
+                        onItemContextMenu={
+                            albumDownloadUnlocked ? handleAlbumContextMenu : undefined
+                        }
                         enableLoadMore={!albumWorks.isEnd && albumWorks.data.length > 0}
                         loadMoreStatus={albumWorks.requestStatus}
                         onLoadMore={albumWorks.loadMore}

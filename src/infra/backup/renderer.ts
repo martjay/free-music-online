@@ -6,12 +6,18 @@
 import type { RestoreMode, IBackupResult, IBackupProgress } from '@appTypes/infra/backup';
 import { CONTEXT_BRIDGE_KEY } from './common/constant';
 
+interface WebdavAuth {
+    url: string;
+    username: string;
+    password: string;
+}
+
 interface IMod {
     backupToFile(filePath: string): Promise<IBackupResult>;
     restoreFromFile(filePath: string, mode: RestoreMode): Promise<IBackupResult>;
-    backupToWebDAV(): Promise<IBackupResult>;
-    restoreFromWebDAV(mode: RestoreMode): Promise<IBackupResult>;
-    testWebDAV(): Promise<IBackupResult>;
+    backupToWebDAV(auth?: WebdavAuth): Promise<IBackupResult>;
+    restoreFromWebDAV(mode: RestoreMode, auth?: WebdavAuth): Promise<IBackupResult>;
+    testWebDAV(auth?: WebdavAuth): Promise<IBackupResult>;
     onProgress(cb: (progress: IBackupProgress) => void): () => void;
 }
 

@@ -17,6 +17,7 @@ export function useBufferedConfigInput<K extends keyof IAppConfig>(
     localValue: string;
     handleChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
     handleBlur: () => void;
+    flush: () => void;
 } {
     const [configValue, setConfigValue] = useConfigValue(key);
     const [localValue, setLocalValue] = useState<string>(() => String(configValue ?? ''));
@@ -34,13 +35,16 @@ export function useBufferedConfigInput<K extends keyof IAppConfig>(
         setLocalValue(e.target.value);
     }, []);
 
-    const handleBlur = useCallback(() => {
+    const flush = useCallback(() => {
         isFocused.current = false;
-        // 仅在值实际发生变化时写入
         if (localValue !== String(configValue ?? '')) {
             setConfigValue(localValue as NonNullable<IAppConfig[K]>);
         }
     }, [localValue, configValue, setConfigValue]);
 
-    return { localValue, handleChange, handleBlur };
+    const handleBlur = useCallback(() => {
+        flush();
+    }, [flush]);
+
+    return { localValue, handleChange, handleBlur, flush };
 }

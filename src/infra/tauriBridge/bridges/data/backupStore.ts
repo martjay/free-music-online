@@ -21,6 +21,12 @@ import { tauriInvoke } from '../../ipc';
 
 type BackupProgressListener = (progress: IBackupProgress) => void;
 
+interface WebdavAuth {
+    url: string;
+    username: string;
+    password: string;
+}
+
 /** 解析备份数据（兼容旧版无 version 字段的格式） */
 function parseBackupData(raw: string): IBackupData {
     const data = JSON.parse(raw);
@@ -37,7 +43,7 @@ function parseBackupData(raw: string): IBackupData {
         return data as IBackupData;
     }
 
-    throw new Error('不支持的备份文件格式');
+    throw new Error('unsupported_backup_format');
 }
 
 class BackupStore {
@@ -78,7 +84,13 @@ class BackupStore {
     private async buildBackupData(): Promise<IBackupData> {
         const sheets = await musicSheetStore.getExportableSheets();
         const musicSheets: IBackupSheet[] = [];
-        for (const sheet of sheets) {
+        for (let index = 0; index < sheets.length; index += 1) {
+            const sheet = sheets[index];
+            this.sendProgress({
+                current: index + 1,
+                total: sheets.length,
+                sheetTitle: sheet.title,
+            });
             musicSheets.push({
                 id: sheet.id,
                 title: sheet.title,
@@ -140,15 +152,31 @@ class BackupStore {
         }
     }
 
-    public async backupToWebDAV(): Promise<IBackupResult> {
+    private async resolveWebdav(auth?: WebdavAuth): Promise<WebdavAuth | null> {
+        const typed = {
+            url: auth?.url?.trim() ?? '',
+            username: auth?.username?.trim() ?? '',
+            password: auth?.password ?? '',
+        };
+        if (typed.url && typed.username && typed.password) return typed;
+
+        await this.refreshConfig();
+        const saved = {
+            url: this.config['backup.webdav.url']?.trim() ?? '',
+            username: this.config['backup.webdav.username']?.trim() ?? '',
+            password: this.config['backup.webdav.password'] ?? '',
+        };
+        if (!saved.url || !saved.username || !saved.password) return null;
+        return saved;
+    }
+
+    public async backupToWebDAV(auth?: WebdavAuth): Promise<IBackupResult> {
         try {
-            await this.refreshConfig();
-            const url = this.config['backup.webdav.url'];
-            const username = this.config['backup.webdav.username'];
-            const password = this.config['backup.webdav.password'];
-            if (!url || !username || !password) {
+            const credentials = await this.resolveWebdav(auth);
+            if (!credentials) {
                 return { success: false, error: 'webdav_data_not_complete' };
             }
+            const { url, username, password } = credentials;
 
             const data = await this.buildBackupData();
             const json = JSON.stringify(data);
@@ -171,15 +199,13 @@ class BackupStore {
         }
     }
 
-    public async restoreFromWebDAV(mode: RestoreMode): Promise<IBackupResult> {
+    public async restoreFromWebDAV(mode: RestoreMode, auth?: WebdavAuth): Promise<IBackupResult> {
         try {
-            await this.refreshConfig();
-            const url = this.config['backup.webdav.url'];
-            const username = this.config['backup.webdav.username'];
-            const password = this.config['backup.webdav.password'];
-            if (!url || !username || !password) {
+            const credentials = await this.resolveWebdav(auth);
+            if (!credentials) {
                 return { success: false, error: 'webdav_data_not_complete' };
             }
+            const { url, username, password } = credentials;
 
             const raw = await tauriInvoke<string | null>('webdav_get', {
                 url,
@@ -198,15 +224,13 @@ class BackupStore {
         }
     }
 
-    public async testWebDAV(): Promise<IBackupResult> {
+    public async testWebDAV(auth?: WebdavAuth): Promise<IBackupResult> {
         try {
-            await this.refreshConfig();
-            const url = this.config['backup.webdav.url'];
-            const username = this.config['backup.webdav.username'];
-            const password = this.config['backup.webdav.password'];
-            if (!url || !username || !password) {
+            const credentials = await this.resolveWebdav(auth);
+            if (!credentials) {
                 return { success: false, error: 'webdav_data_not_complete' };
             }
+            const { url, username, password } = credentials;
 
             const ok = await tauriInvoke<boolean>('webdav_test', { url, username, password });
             if (ok) return { success: true };

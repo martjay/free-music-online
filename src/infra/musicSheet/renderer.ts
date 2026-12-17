@@ -569,6 +569,20 @@ class MusicSheetRenderer {
         return detail?.musicList ?? [];
     }
 
+    /** 读取某个本地歌单的歌曲，不切换当前打开的歌单。 */
+    async getSheetTracks(sheetId: string): Promise<IMusic.IMusicItem[]> {
+        const detail = await mod.getSheetDetail(sheetId);
+        if (!detail?.musicList.length) return [];
+        const raws = await this.getRawMusicItems(detail.musicList);
+        const byKey = new Map(
+            raws.map((item) => [compositeKey(item.platform, String(item.id)), item]),
+        );
+        return detail.musicList.map(
+            (item) =>
+                byKey.get(compositeKey(item.platform, item.id)) ?? (item as IMusic.IMusicItem),
+        );
+    }
+
     getCurrentMusicList(): IMusicItemSlim[] {
         return store.get(musicListAtom);
     }

@@ -115,9 +115,14 @@ export function registerDataBridges(): void {
         backupToFile: (filePath: string) => backupStore.backupToFile(filePath),
         restoreFromFile: (filePath: string, mode: any) =>
             backupStore.restoreFromFile(filePath, mode),
-        backupToWebDAV: () => backupStore.backupToWebDAV(),
-        restoreFromWebDAV: (mode: any) => backupStore.restoreFromWebDAV(mode),
-        testWebDAV: () => backupStore.testWebDAV(),
+        backupToWebDAV: (auth?: { url: string; username: string; password: string }) =>
+            backupStore.backupToWebDAV(auth),
+        restoreFromWebDAV: (
+            mode: any,
+            auth?: { url: string; username: string; password: string },
+        ) => backupStore.restoreFromWebDAV(mode, auth),
+        testWebDAV: (auth?: { url: string; username: string; password: string }) =>
+            backupStore.testWebDAV(auth),
         onProgress: (cb: (progress: any) => void) => backupStore.onProgress(cb),
     };
 }

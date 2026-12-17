@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import FilterChipRow from './FilterChipRow';
+import { RadioRecordControls, RadioRecordingsPanel } from './RadioRecordings';
+import { setRadioRecordingsOpen } from './services/radioRecorder';
 import { useNavigate } from 'react-router';
 import {
     AlertTriangle,
@@ -40,7 +42,13 @@ import {
     type IRadioFacetOption,
     type IRadioStationFilters,
 } from '@infra/radioBrowser/renderer';
-import { applyCustomRadioProxy, setRadioProxyMode, useRadioProxy } from '@infra/radioBrowser/proxy';
+import {
+    applyCustomRadioProxy,
+    setRadioProxyMode,
+    setRadioProxyRouteBroken,
+    useRadioProxy,
+    useRadioProxyRouteBroken,
+} from '@infra/radioBrowser/proxy';
 import systemUtil from '@infra/systemUtil/renderer';
 import appConfig from '@infra/appConfig/renderer';
 import musicSheet, { useRadioFavorites, useRadioIsFavorite } from '@infra/musicSheet/renderer';
@@ -63,6 +71,7 @@ import {
     clearRadioHistory,
 } from './services/radioHistory';
 import { buildRadioSceneNodes } from './data/sceneLayout';
+import StationPager from './StationPager';
 import { useRadioExplorer, useRadioSearch } from './useRadioExplorer';
 import { DomesticRadioList } from './DomesticRadioList';
 import { openDomesticChannel, type IDomesticChannel } from './domesticRadio';
@@ -97,6 +106,8 @@ export default function RadioPage() {
     const [configCountryCode, setConfigCountryCode] = useConfigValue('radio.countryCode');
     const [configLanguage] = useConfigValue('radio.language');
     const [activeGenreTag, setActiveGenreTag] = useState('');
+    const [page, setPage] = useState(1);
+    const [pageSize, setPageSize] = useState(50);
 
     const filters = useMemo<IRadioStationFilters>(() => {
         const bitrateTarget =
@@ -110,6 +121,12 @@ export default function RadioPage() {
             bitrateMax: bitrateTarget.max,
         };
     }, [configBitrate, configCountryCode, configLanguage, activeGenreTag]);
+    const filterKey = JSON.stringify(filters);
+    const filterKeyRef = useRef(filterKey);
+    if (filterKeyRef.current !== filterKey) {
+        filterKeyRef.current = filterKey;
+        if (page !== 1) setPage(1);
+    }
 
     const [selectedKey, setSelectedKey] = useState<string | null>(null);
     const [failedKeys, setFailedKeys] = useState<string[]>([]);
@@ -122,6 +139,7 @@ export default function RadioPage() {
     const probeRun = useRef(0);
     const [injectedStation, setInjectedStation] = useState<IRadioBrowserMusicItem | null>(null);
     const radioProxy = useRadioProxy();
+    const proxyRouteBroken = useRadioProxyRouteBroken();
     const [proxyDialogOpen, setProxyDialogOpen] = useState(false);
     const [proxyDraft, setProxyDraft] = useState('');
     const [proxyError, setProxyError] = useState(false);
@@ -139,10 +157,11 @@ export default function RadioPage() {
             proxyReplayReadyRef.current = true;
             return;
         }
+        setRadioProxyRouteBroken(false);
         radioAudioPlayer.replayCurrent();
     }, [radioProxy.mode, radioProxy.customUrl]);
 
-    const { stations, facets, status, retry } = useRadioExplorer(filters);
+    const { stations, isEnd, facets, status, retry } = useRadioExplorer(filters, page, pageSize);
     const { results: searchResults, status: searchStatus } = useRadioSearch(
         searchQuery,
         searchOpen,
@@ -155,7 +174,7 @@ export default function RadioPage() {
         ) {
             return stations;
         }
-        return [...stations.slice(0, 1199), injectedStation];
+        return [injectedStation, ...stations];
     }, [injectedStation, stations]);
     const worldStations = useMemo(() => {
         const failed = new Set(failedKeys);
@@ -172,13 +191,12 @@ export default function RadioPage() {
         radioAudioPlayer.setPlaylist(worldStations);
     }, [worldStations]);
     const nodeByKey = useMemo(() => new Map(nodes.map((node) => [node.key, node])), [nodes]);
-    const countryChoices = useMemo(() => {
-        const top = facets.countries.slice(0, 12);
-        const selected = (configCountryCode || '').toUpperCase();
-        if (!selected || top.some((item) => item.value.toUpperCase() === selected)) return top;
-        const current = facets.countries.find((item) => item.value.toUpperCase() === selected);
-        return current ? [current, ...top] : top;
-    }, [configCountryCode, facets.countries]);
+    useEffect(() => {
+        if (status === RequestStatus.Done && stations.length === 0 && page > 1) {
+            setPage((current) => Math.max(1, current - 1));
+        }
+    }, [page, stations.length, status]);
+    const countryChoices = facets.countries;
     const [countryTags, setCountryTags] = useState<IRadioFacetOption[] | null>(null);
     useEffect(() => {
         const code = (configCountryCode || '').trim().toUpperCase();
@@ -196,13 +214,37 @@ export default function RadioPage() {
         };
     }, [configCountryCode]);
     const officialTags = useMemo(() => {
-        if (!configCountryCode) return facets.tags.slice(0, 16);
-        const ranked = countryTags?.slice(0, 16);
-        if (!ranked) return facets.tags.slice(0, 16).map((tag) => ({ ...tag, count: -1 }));
-        if (!activeGenreTag || ranked.some((tag) => tag.value === activeGenreTag)) return ranked;
-        const selected = countryTags?.find((tag) => tag.value === activeGenreTag);
-        return [selected ?? { value: activeGenreTag, label: activeGenreTag, count: -1 }, ...ranked];
+        if (!configCountryCode) return facets.tags;
+        if (!countryTags) return [];
+        if (!activeGenreTag || countryTags.some((tag) => tag.value === activeGenreTag)) {
+            return countryTags;
+        }
+        const selected = countryTags.find((tag) => tag.value === activeGenreTag);
+        return [
+            selected ?? { value: activeGenreTag, label: activeGenreTag, count: -1 },
+            ...countryTags,
+        ];
     }, [activeGenreTag, configCountryCode, countryTags, facets.tags]);
+    const listedTotal = useMemo(() => {
+        if (filters.bitrateMin != null || filters.bitrateMax != null || filters.language) {
+            return null;
+        }
+        if (filters.countryCode && filters.tag) {
+            return countryTags?.find((tag) => tag.value === filters.tag)?.count ?? null;
+        }
+        if (filters.countryCode) {
+            return (
+                facets.countries.find(
+                    (country) => country.value.toUpperCase() === filters.countryCode?.toUpperCase(),
+                )?.count ?? null
+            );
+        }
+        if (filters.tag) {
+            return facets.tags.find((tag) => tag.value === filters.tag)?.count ?? null;
+        }
+        if (facets.countries.length === 0) return null;
+        return facets.countries.reduce((sum, country) => sum + country.count, 0);
+    }, [countryTags, facets.countries, facets.tags, filters]);
 
     const playingKey = radioStation
         ? compositeKey(radioStation.platform, String(radioStation.id))
@@ -641,6 +683,11 @@ export default function RadioPage() {
                             >
                                 {t('radio.filter_all')}
                             </button>
+                            {configCountryCode && !countryTags ? (
+                                <span className="p-radio-explorer__filter-note">
+                                    {t('radio.tags_loading')}
+                                </span>
+                            ) : null}
                             {officialTags.map((tag) => (
                                 <button
                                     type="button"
@@ -723,6 +770,20 @@ export default function RadioPage() {
                             })}
                         </div>
                     )}
+                    {status !== RequestStatus.Error || page > 1 ? (
+                        <StationPager
+                            page={page}
+                            pageSize={pageSize}
+                            total={listedTotal}
+                            isEnd={isEnd}
+                            disabled={status === RequestStatus.Pending}
+                            onPage={setPage}
+                            onPageSize={(size) => {
+                                setPageSize(size);
+                                setPage(1);
+                            }}
+                        />
+                    ) : null}
                 </section>
             )}
 
@@ -764,7 +825,15 @@ export default function RadioPage() {
                         <span className="p-radio-explorer__station-badge">
                             {catalog === 'domestic' && domesticProgram
                                 ? `${t('radio.domestic_program')} · ${domesticProgram}`
-                                : t('radio.station_count', { count: nodes.length })}
+                                : isEnd
+                                  ? t('radio.station_count', {
+                                        count: (page - 1) * pageSize + stations.length,
+                                    })
+                                  : listedTotal != null
+                                    ? t('radio.station_count', { count: listedTotal })
+                                    : t('radio.station_count_more', {
+                                          count: (page - 1) * pageSize + stations.length,
+                                      })}
                         </span>
                         {catalog === 'world' ? (
                             <button
@@ -795,21 +864,29 @@ export default function RadioPage() {
                 <div className="p-radio-explorer__top-right">
                     <div className="p-radio-explorer__tools">
                         <button
-                            className={`p-radio-explorer__icon-btn ${radioProxy.mode === 'direct' ? '' : 'is-active'}`}
+                            className={`p-radio-explorer__icon-btn ${radioProxy.mode === 'direct' ? '' : 'is-active'}${
+                                radioProxy.mode !== 'direct' && proxyRouteBroken
+                                    ? ' is-degraded'
+                                    : ''
+                            }`}
                             type="button"
                             title={
-                                radioProxy.mode === 'direct'
-                                    ? t('radio.proxy_direct')
-                                    : radioProxy.mode === 'custom'
-                                      ? t('radio.proxy_custom')
-                                      : t('radio.proxy_system')
+                                radioProxy.mode !== 'direct' && proxyRouteBroken
+                                    ? t('radio.proxy_bypassed')
+                                    : radioProxy.mode === 'direct'
+                                      ? t('radio.proxy_direct')
+                                      : radioProxy.mode === 'custom'
+                                        ? t('radio.proxy_custom')
+                                        : t('radio.proxy_system')
                             }
                             aria-label={
-                                radioProxy.mode === 'direct'
-                                    ? t('radio.proxy_direct')
-                                    : radioProxy.mode === 'custom'
-                                      ? t('radio.proxy_custom')
-                                      : t('radio.proxy_system')
+                                radioProxy.mode !== 'direct' && proxyRouteBroken
+                                    ? t('radio.proxy_bypassed')
+                                    : radioProxy.mode === 'direct'
+                                      ? t('radio.proxy_direct')
+                                      : radioProxy.mode === 'custom'
+                                        ? t('radio.proxy_custom')
+                                        : t('radio.proxy_system')
                             }
                             aria-pressed={radioProxy.mode !== 'direct'}
                             onClick={() => {
@@ -832,6 +909,7 @@ export default function RadioPage() {
                                 setSearchOpen((current) => !current);
                                 setFavoritesOpen(false);
                                 setHistoryOpen(false);
+                                setRadioRecordingsOpen(false);
                             }}
                         >
                             <Search size={16} />
@@ -845,6 +923,7 @@ export default function RadioPage() {
                                 setHistoryOpen((current) => !current);
                                 setFavoritesOpen(false);
                                 setSearchOpen(false);
+                                setRadioRecordingsOpen(false);
                             }}
                         >
                             <History size={15} />
@@ -859,6 +938,7 @@ export default function RadioPage() {
                                 setFavoritesOpen((current) => !current);
                                 setHistoryOpen(false);
                                 setSearchOpen(false);
+                                setRadioRecordingsOpen(false);
                             }}
                         >
                             <Bookmark size={15} />
@@ -1029,6 +1109,8 @@ export default function RadioPage() {
                 </aside>
             )}
 
+            <RadioRecordingsPanel />
+
             {favoritesOpen && (
                 <aside className="p-radio-explorer__favorites" aria-label={t('radio.favorites')}>
                     <header>
@@ -1196,6 +1278,7 @@ export default function RadioPage() {
                         >
                             {locked ? <Lock size={16} /> : <Unlock size={16} />}
                         </button>
+                        <RadioRecordControls />
                         <div className="p-radio-explorer__volume-ctrl">
                             <button
                                 type="button"

@@ -105,6 +105,13 @@ export function registerSystemUtilBridge(): void {
                     return 0;
                 }
             },
+            getCacheDirectory: async (): Promise<string> => {
+                try {
+                    return (await tauriInvoke<string>('get_cache_directory')) ?? '';
+                } catch {
+                    return '';
+                }
+            },
             clearCache: () => {
                 tauriInvoke('clear_cache').catch(console.error);
             },

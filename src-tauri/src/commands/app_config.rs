@@ -101,7 +101,9 @@ pub fn app_config_sync() -> Result<Value, String> {
 
 #[tauri::command]
 pub fn app_config_set(app: tauri::AppHandle, config: Value) -> Result<(), String> {
-    patch_config(&app, config)
+    patch_config(&app, config)?;
+    super::stream_cache::refresh_settings();
+    Ok(())
 }
 
 #[tauri::command]
@@ -120,5 +122,6 @@ pub fn app_config_reset(app: tauri::AppHandle) -> Result<(), String> {
             "source": "tauri"
         }),
     );
+    super::stream_cache::refresh_settings();
     Ok(())
 }

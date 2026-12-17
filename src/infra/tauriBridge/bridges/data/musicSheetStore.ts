@@ -922,13 +922,14 @@ class MusicSheetStore {
                 (s) => s.type !== 'system' && s.id !== DEFAULT_FAVORITE_SHEET_ID,
             );
             const killedIds = new Set(userSheets.map((s) => s.id));
+            const restoreFavorites = sheets.some((sheet) => sheet.id === DEFAULT_FAVORITE_SHEET_ID);
             const restoreRadioFavorites = sheets.some(
                 (sheet) => sheet.id === RADIO_FAVORITE_SHEET_ID,
             );
             data.relations = data.relations.filter(
                 (relation) =>
                     !killedIds.has(relation.sheetId) &&
-                    relation.sheetId !== DEFAULT_FAVORITE_SHEET_ID &&
+                    !(restoreFavorites && relation.sheetId === DEFAULT_FAVORITE_SHEET_ID) &&
                     !(restoreRadioFavorites && relation.sheetId === RADIO_FAVORITE_SHEET_ID),
             );
             data.sheets = data.sheets.filter((s) => !killedIds.has(s.id));
@@ -948,6 +949,34 @@ class MusicSheetStore {
                 targetSheetId = DEFAULT_FAVORITE_SHEET_ID;
             } else if (sheet.id === RADIO_FAVORITE_SHEET_ID) {
                 targetSheetId = RADIO_FAVORITE_SHEET_ID;
+            } else if (mode === 'append') {
+                const existing =
+                    data.sheets.find((item) => item.id === sheet.id && item.type !== 'system') ??
+                    data.sheets.find(
+                        (item) =>
+                            item.type === 'user' &&
+                            item.id !== DEFAULT_FAVORITE_SHEET_ID &&
+                            item.id !== RADIO_FAVORITE_SHEET_ID &&
+                            item.title === sheet.title,
+                    );
+                if (existing) {
+                    targetSheetId = existing.id;
+                    existing.updatedAt = Date.now();
+                } else {
+                    targetSheetId = nanoid();
+                    const now = Date.now();
+                    data.sheets.push({
+                        id: targetSheetId,
+                        title: sheet.title,
+                        artwork: null,
+                        description: null,
+                        type: 'user',
+                        folderPath: null,
+                        sortOrder: 0,
+                        createdAt: now,
+                        updatedAt: now,
+                    });
+                }
             } else {
                 targetSheetId = nanoid();
                 const now = Date.now();

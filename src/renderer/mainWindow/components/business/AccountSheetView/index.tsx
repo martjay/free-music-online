@@ -10,6 +10,7 @@ import { SongTable, type RowInteractionDetail } from '../SongTable';
 import { FavoriteButton } from '../FavoriteButton';
 import { DownloadButton } from '../DownloadButton';
 import { Button } from '../../ui/Button';
+import { CollectionDownloadButton } from '../CollectionDownloadButton';
 import { StatusPlaceholder } from '../../ui/StatusPlaceholder';
 import { showModal } from '../../ui/Modal/modalManager';
 import './index.scss';
@@ -142,6 +143,11 @@ export function AccountSheetView({
                     >
                         {t('playlist.add_to_sheet_menu')}
                     </Button>
+                    <CollectionDownloadButton
+                        folderName={sheet.title || ''}
+                        tracks={songs}
+                        disabled={!songsReady || songs.length === 0}
+                    />
                     <Button
                         className="always-enabled"
                         variant="secondary"

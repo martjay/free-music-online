@@ -172,3 +172,11 @@ pub fn fs_read_dir(path: String) -> Result<Vec<String>, String> {
 pub fn fs_rename(src: String, dest: String) -> Result<(), String> {
     fs::rename(src, dest).map_err(|e| e.to_string())
 }
+
+/// 把一段 base64 音频追加进文件。录音按小块写入，避免整段字节走 JSON 数组。
+#[tauri::command]
+pub fn fs_append_base64(app: AppHandle, path: String, data: String) -> Result<(), String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let bytes = STANDARD.decode(data.trim()).map_err(|e| e.to_string())?;
+    write_bytes(&app, &path, &bytes, true)
+}

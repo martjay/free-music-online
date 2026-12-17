@@ -305,6 +305,28 @@ async function resolveChartSong(
     return wy ? asNeteaseChartSong(song, wy) : null;
 }
 
+/** 榜单歌曲的 id 属于网易云。下载前先解析到当前音源里能下的那一首。 */
+export async function resolveOfficialChartDownloads(
+    list: readonly IMusic.IMusicItem[],
+): Promise<IMusic.IMusicItem[]> {
+    const plugin = officialChartPlugin();
+    const wy = neteasePlugin();
+    const target = plugin ?? wy;
+    if (!target || list.length === 0) return [];
+
+    const slots: Array<IMusic.IMusicItem | null> = new Array(list.length).fill(null);
+    let cursor = 0;
+    const worker = async () => {
+        while (cursor < list.length) {
+            const index = cursor;
+            cursor += 1;
+            slots[index] = await resolveChartSong(list[index], target, wy);
+        }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    return slots.filter((item): item is IMusic.IMusicItem => item != null);
+}
+
 /**
  * 把榜单放进播放队列。
  * 选中的是网易云时直接用歌单里的歌曲 id。

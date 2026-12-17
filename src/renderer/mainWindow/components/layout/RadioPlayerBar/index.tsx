@@ -1,4 +1,5 @@
 import { Bookmark, Loader2, Pause, Play, SkipBack, SkipForward } from 'lucide-react';
+import { RadioRecordControls } from '@renderer/mainWindow/pages/RadioPage/RadioRecordings';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@common/cn';
 import musicSheet, { useRadioIsFavorite } from '@infra/musicSheet/renderer';
@@ -134,6 +135,7 @@ export default function RadioPlayerBar() {
                     >
                         <Bookmark size={15} fill={isFavorite ? 'currentColor' : 'none'} />
                     </button>
+                    <RadioRecordControls compact className="l-player-bar__ctrl-btn" />
                 </div>
             </div>
         </footer>

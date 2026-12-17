@@ -30,12 +30,52 @@ export function BackupSection() {
     const [backupMode, setBackupMode] = useState<'file' | 'webdav'>('file');
     const [operating, setOperating] = useState(false);
 
+    const currentWebdav = useCallback(() => {
+        webdavUrl.flush();
+        webdavUsername.flush();
+        webdavPassword.flush();
+        return {
+            url: webdavUrl.localValue.trim(),
+            username: webdavUsername.localValue.trim(),
+            password: webdavPassword.localValue,
+        };
+    }, [webdavPassword, webdavUrl, webdavUsername]);
+
+    const showBackupResult = useCallback(
+        (result: IBackupResult) => {
+            closeModal('BackupProgressModal');
+            if (result.success) {
+                showToast(
+                    t('settings.backup.backup_success_detail', {
+                        sheets: result.sheetsCount ?? 0,
+                        songs: result.songsCount ?? 0,
+                    }),
+                    { type: 'info' },
+                );
+            } else if (result.error) {
+                showToast(
+                    t('settings.backup.backup_fail', {
+                        reason: t(`settings.backup.${result.error}`, result.error),
+                    }),
+                    { type: 'warn' },
+                );
+            }
+        },
+        [t],
+    );
+
     /** 统一处理恢复结果 */
     const handleRestoreResult = useCallback(
         (result: IBackupResult) => {
             closeModal('BackupProgressModal');
             if (result.success) {
-                showToast(t('settings.backup.resume_success'), { type: 'info' });
+                showToast(
+                    t('settings.backup.resume_success_detail', {
+                        sheets: result.sheetsCount ?? 0,
+                        songs: result.songsCount ?? 0,
+                    }),
+                    { type: 'info' },
+                );
             } else if (result.error) {
                 showToast(
                     t('settings.backup.resume_fail', {
@@ -102,16 +142,12 @@ export function BackupSection() {
         if (dialogResult.canceled || !dialogResult.filePath) return;
 
         setOperating(true);
+        showModal('BackupProgressModal', { action: 'backup' });
         try {
             const result = await backup.backupToFile(dialogResult.filePath);
-            if (result.success) {
-                showToast(t('settings.backup.backup_success'), { type: 'info' });
-            } else if (result.error) {
-                showToast(t('settings.backup.backup_fail', { reason: result.error }), {
-                    type: 'warn',
-                });
-            }
+            showBackupResult(result);
         } catch (e) {
+            closeModal('BackupProgressModal');
             showToast(
                 t('settings.backup.backup_fail', {
                     reason: e instanceof Error ? e.message : String(e),
@@ -121,7 +157,7 @@ export function BackupSection() {
         } finally {
             setOperating(false);
         }
-    }, [t]);
+    }, [showBackupResult, t]);
 
     const handleRestoreFromFile = useCallback(async () => {
         const dialogResult = await systemUtil.showOpenDialog({
@@ -143,15 +179,18 @@ export function BackupSection() {
     // ─── WebDAV ───
 
     const handleTestWebdav = useCallback(async () => {
+        const auth = currentWebdav();
         setOperating(true);
         try {
-            const result = await backup.testWebDAV();
+            const result = await backup.testWebDAV(auth);
             if (result.success) {
                 showToast(t('settings.backup.webdav_connect_success'), { type: 'info' });
             } else {
                 showToast(t('settings.backup.webdav_connect_fail'), {
                     type: 'warn',
-                    description: result.error,
+                    description: result.error
+                        ? t(`settings.backup.${result.error}`, result.error)
+                        : undefined,
                 });
             }
         } catch {
@@ -159,23 +198,17 @@ export function BackupSection() {
         } finally {
             setOperating(false);
         }
-    }, [t]);
+    }, [currentWebdav, t]);
 
     const handleBackupToWebDAV = useCallback(async () => {
+        const auth = currentWebdav();
         setOperating(true);
+        showModal('BackupProgressModal', { action: 'backup' });
         try {
-            const result = await backup.backupToWebDAV();
-            if (result.success) {
-                showToast(t('settings.backup.backup_success'), { type: 'info' });
-            } else if (result.error) {
-                showToast(
-                    t('settings.backup.backup_fail', {
-                        reason: t(`settings.backup.${result.error}`, result.error),
-                    }),
-                    { type: 'warn' },
-                );
-            }
+            const result = await backup.backupToWebDAV(auth);
+            showBackupResult(result);
         } catch (e) {
+            closeModal('BackupProgressModal');
             showToast(
                 t('settings.backup.backup_fail', {
                     reason: e instanceof Error ? e.message : String(e),
@@ -185,11 +218,12 @@ export function BackupSection() {
         } finally {
             setOperating(false);
         }
-    }, [t]);
+    }, [currentWebdav, showBackupResult, t]);
 
     const handleRestoreFromWebDAV = useCallback(() => {
-        return executeRestore(backup.restoreFromWebDAV);
-    }, [executeRestore]);
+        const auth = currentWebdav();
+        return executeRestore((mode) => backup.restoreFromWebDAV(mode, auth));
+    }, [currentWebdav, executeRestore]);
 
     return (
         <SettingsCard

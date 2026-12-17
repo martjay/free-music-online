@@ -15,6 +15,8 @@ import PluginUserVariableModal from './PluginModal/PluginUserVariableModal';
 import PluginDescriptionModal from './PluginModal/PluginDescriptionModal';
 import PluginSourceRedirectModal from './PluginModal/PluginSourceRedirectModal';
 import AddMusicToSheetModal from './AddMusicToSheetModal';
+import BatchDownloadModal from './BatchDownloadModal';
+import DeleteDownloadedModal from './DeleteDownloadedModal';
 import CreateSheetModal from './CreateSheetModal';
 import RenameSheetModal from './RenameSheetModal';
 import TextModal from './TextModal';
@@ -35,6 +37,8 @@ export const modalRegistry = {
     PluginDescriptionModal,
     PluginSourceRedirectModal,
     AddMusicToSheetModal,
+    BatchDownloadModal,
+    DeleteDownloadedModal,
     CreateSheetModal,
     RenameSheetModal,
     TextModal,

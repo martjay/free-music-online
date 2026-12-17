@@ -56,6 +56,10 @@ interface _IAppConfig {
     'playMusic.startupAutoPlay': boolean;
     /** 播放时阻止系统休眠 */
     'playMusic.preventSleep': boolean;
+    /** 播放缓存上限，单位 MB。缺省 512。 */
+    'playMusic.cacheMaxMb': number;
+    /** 播放缓存目录。空字符串使用应用默认缓存目录。 */
+    'playMusic.cachePath': string;
     /** 自然播完后从队列移除 */
     'playMusic.autoCleanPlayed': boolean;
     /** 新歌加入歌单的位置 */

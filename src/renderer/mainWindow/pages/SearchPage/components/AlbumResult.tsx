@@ -12,6 +12,8 @@ import { useTranslation } from 'react-i18next';
 import { RequestStatus } from '@common/constant';
 import { MediaGrid } from '../../../components/ui/MediaGrid';
 import { albumRoute } from '../../../routes';
+import { showContextMenu } from '../../../components/ui/ContextMenu/contextMenuManager';
+import { useMagicDownloadUnlocked } from '@renderer/mainWindow/core/magicDownload';
 import { searchResultsAtom, type SearchMediaType } from '../store';
 import { useSearch } from '../useSearch';
 
@@ -26,6 +28,7 @@ export function AlbumResult({ pluginHash }: AlbumResultProps) {
     const { search, loadMore } = useSearch();
     const navigate = useNavigate();
     const { t } = useTranslation();
+    const albumDownloadUnlocked = useMagicDownloadUnlocked();
 
     const data = record?.data ?? [];
     const status = record?.status ?? RequestStatus.Idle;
@@ -54,10 +57,28 @@ export function AlbumResult({ pluginHash }: AlbumResultProps) {
         [navigate],
     );
 
+    const handleAlbumContextMenu = useCallback(
+        (
+            item: IMusic.IMusicSheetItem,
+            event: { preventDefault: () => void; clientX: number; clientY: number },
+        ) => {
+            event.preventDefault();
+            showContextMenu(
+                'AlbumDownloadMenu',
+                { x: event.clientX, y: event.clientY },
+                {
+                    album: item as IAlbum.IAlbumItem,
+                },
+            );
+        },
+        [],
+    );
+
     return (
         <MediaGrid
             data={gridData}
             onItemClick={handleItemClick}
+            onItemContextMenu={albumDownloadUnlocked ? handleAlbumContextMenu : undefined}
             requestStatus={status}
             onRetry={handleRetry}
             enableLoadMore={!isEnd && status !== RequestStatus.Idle}
