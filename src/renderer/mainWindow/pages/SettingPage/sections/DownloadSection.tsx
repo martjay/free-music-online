@@ -16,7 +16,7 @@ import {
 } from '@renderer/mainWindow/core/magicDownload';
 
 const MAGIC_HOVER = '你不需要知道这是什么按钮';
-const MAGIC_PASSWORD = 'ma123456';
+const MAGIC_PASSWORD = 'free123456';
 const MAGIC_CLICKS = 6;
 const MAGIC_GAP_MS = 1200;
 
