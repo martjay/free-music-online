@@ -135,6 +135,82 @@ html.is-mobile-app {
         font-size: 22px;
     }
 
+    // 安卓 WebView 里 -webkit-line-clamp 会把标题撑成一行，画到旁边的卡片上。
+    .media-card,
+    .media-card__info,
+    .media-card__title,
+    .media-card__subtitle {
+        min-width: 0;
+        max-width: 100%;
+    }
+
+    .media-card,
+    .media-card__info {
+        overflow: hidden;
+    }
+
+    .media-card__title {
+        display: block;
+        width: 100%;
+        overflow: hidden;
+        white-space: normal;
+        word-break: break-all;
+        line-height: 1.35;
+        max-height: 2.7em;
+        min-height: 2.7em;
+    }
+
+    .music-sheet-header__title,
+    .music-sheet-header__desc,
+    .p-artist-header__name,
+    .p-artist-header__desc--clamped,
+    .l-fullscreen-player__song-title,
+    .l-fullscreen-player__song-artist,
+    .l-fullscreen-player__settings-associated-info {
+        display: block;
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        overflow: hidden;
+        white-space: normal;
+        word-break: break-all;
+    }
+
+    .music-sheet-header__title,
+    .p-artist-header__name,
+    .l-fullscreen-player__song-artist {
+        line-height: 1.35;
+        max-height: 2.7em;
+    }
+
+    .music-sheet-header__desc,
+    .p-artist-header__desc--clamped,
+    .l-fullscreen-player__settings-associated-info {
+        line-height: 1.5;
+        max-height: 3em;
+    }
+
+    .l-fullscreen-player__song-title {
+        line-height: 1.3;
+        max-height: 3.9em;
+    }
+
+    .p-search__artist-card {
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+    }
+
+    .p-search__artist-name,
+    .p-search__artist-fans {
+        display: block;
+        width: 100%;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
     // ── Tables: keep title + artist ──
     .p-download__header-cell--album,
     .p-download__cell--album,
