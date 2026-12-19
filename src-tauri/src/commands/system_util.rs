@@ -144,6 +144,167 @@ pub fn apply_app_update(app: AppHandle, installer_path: String) -> Result<(), St
     }
 }
 
+/// Java 异常如果留在 JNI 环境里，下一处调用会直接把整个应用打崩。
+/// 先清掉，再把异常原文带回界面。
+#[cfg(target_os = "android")]
+fn jni_fail(env: &mut jni::JNIEnv, err: jni::errors::Error) -> String {
+    let detail = java_exception_text(env);
+    if detail.is_empty() {
+        format!("无法打开安装界面：{err}")
+    } else {
+        format!("无法打开安装界面：{detail}")
+    }
+}
+
+#[cfg(target_os = "android")]
+fn java_exception_text(env: &mut jni::JNIEnv) -> String {
+    use jni::objects::JString;
+
+    if !env.exception_check().unwrap_or(false) {
+        return String::new();
+    }
+    let throwable = match env.exception_occurred() {
+        Ok(value) => value,
+        Err(_) => {
+            let _ = env.exception_clear();
+            return String::new();
+        }
+    };
+    let _ = env.exception_clear();
+    if throwable.is_null() {
+        return String::new();
+    }
+    let text = env
+        .call_method(&throwable, "toString", "()Ljava/lang/String;", &[])
+        .and_then(|value| value.l());
+    let Ok(text) = text else {
+        let _ = env.exception_clear();
+        return "系统拒绝打开安装界面".to_string();
+    };
+    let text = JString::from(text);
+    env.get_string(&text)
+        .ok()
+        .and_then(|value| value.to_str().ok().map(str::to_owned))
+        .unwrap_or_else(|| "系统拒绝打开安装界面".to_string())
+}
+
+/// 把缓存里的 APK 读权限交给真正的安装器。没有 ClipData 时，这个授权会被系统丢掉。
+#[cfg(target_os = "android")]
+fn grant_apk_uri(
+    env: &mut jni::JNIEnv,
+    activity: &jni::objects::JObject,
+    intent: &jni::objects::JObject,
+    uri: &jni::objects::JObject,
+    grant: i32,
+) {
+    use jni::objects::JValue;
+
+    let manager = match env.call_method(
+        activity,
+        "getPackageManager",
+        "()Landroid/content/pm/PackageManager;",
+        &[],
+    ) {
+        Ok(value) => match value.l() {
+            Ok(value) => value,
+            Err(err) => {
+                let _ = jni_fail(env, err);
+                return;
+            }
+        },
+        Err(err) => {
+            let _ = jni_fail(env, err);
+            return;
+        }
+    };
+    let matches = match env.call_method(
+        &manager,
+        "queryIntentActivities",
+        "(Landroid/content/Intent;I)Ljava/util/List;",
+        &[JValue::Object(intent), JValue::Int(0)],
+    ) {
+        Ok(value) => match value.l() {
+            Ok(value) => value,
+            Err(err) => {
+                let _ = jni_fail(env, err);
+                return;
+            }
+        },
+        Err(err) => {
+            let _ = jni_fail(env, err);
+            return;
+        }
+    };
+    let size = match env.call_method(&matches, "size", "()I", &[]) {
+        Ok(value) => value.i().unwrap_or(0),
+        Err(err) => {
+            let _ = jni_fail(env, err);
+            return;
+        }
+    };
+    for index in 0..size {
+        let info = match env.call_method(
+            &matches,
+            "get",
+            "(I)Ljava/lang/Object;",
+            &[JValue::Int(index)],
+        ) {
+            Ok(value) => match value.l() {
+                Ok(value) => value,
+                Err(err) => {
+                    let _ = jni_fail(env, err);
+                    return;
+                }
+            },
+            Err(err) => {
+                let _ = jni_fail(env, err);
+                return;
+            }
+        };
+        let activity_info =
+            match env.get_field(&info, "activityInfo", "Landroid/content/pm/ActivityInfo;") {
+                Ok(value) => match value.l() {
+                    Ok(value) => value,
+                    Err(err) => {
+                        let _ = jni_fail(env, err);
+                        return;
+                    }
+                },
+                Err(err) => {
+                    let _ = jni_fail(env, err);
+                    return;
+                }
+            };
+        let package_name = match env.get_field(&activity_info, "packageName", "Ljava/lang/String;")
+        {
+            Ok(value) => match value.l() {
+                Ok(value) => value,
+                Err(err) => {
+                    let _ = jni_fail(env, err);
+                    return;
+                }
+            },
+            Err(err) => {
+                let _ = jni_fail(env, err);
+                return;
+            }
+        };
+        if let Err(err) = env.call_method(
+            activity,
+            "grantUriPermission",
+            "(Ljava/lang/String;Landroid/net/Uri;I)V",
+            &[
+                JValue::Object(&package_name),
+                JValue::Object(uri),
+                JValue::Int(grant),
+            ],
+        ) {
+            let _ = jni_fail(env, err);
+            return;
+        }
+    }
+}
+
 /// 用系统安装界面打开 APK。文件必须在应用缓存里，才能通过已有的 FileProvider 暴露。
 #[cfg(target_os = "android")]
 fn install_android_apk(app: &AppHandle, installer: &std::path::Path) -> Result<(), String> {
@@ -172,29 +333,39 @@ fn launch_apk_installer(
 ) -> Result<(), String> {
     use jni::objects::{JObject, JString, JValue};
 
-    let jni_err = |err: jni::errors::Error| err.to_string();
-    let path_j = JObject::from(env.new_string(path).map_err(jni_err)?);
+    macro_rules! jtry {
+        ($expr:expr) => {
+            match $expr {
+                Ok(value) => value,
+                Err(err) => return Err(jni_fail(env, err)),
+            }
+        };
+    }
+
+    let path_j = JObject::from(jtry!(env.new_string(path)));
     let file = env
         .new_object(
             "java/io/File",
             "(Ljava/lang/String;)V",
             &[JValue::Object(&path_j)],
         )
-        .map_err(jni_err)?;
+        .map_err(|err| jni_fail(env, err))?;
     let package_name = env
         .call_method(activity, "getPackageName", "()Ljava/lang/String;", &[])
-        .map_err(jni_err)?
+        .map_err(|err| jni_fail(env, err))?
         .l()
-        .map_err(jni_err)?;
+        .map_err(|err| jni_fail(env, err))?;
     let package_name = JString::from(package_name);
-    let package_name = env.get_string(&package_name).map_err(jni_err)?;
+    let package_name = env
+        .get_string(&package_name)
+        .map_err(|err| jni_fail(env, err))?;
     let package_name = package_name
         .to_str()
         .map_err(|err| err.to_string())?
         .to_owned();
     let authority = JObject::from(
         env.new_string(format!("{package_name}.fileprovider"))
-            .map_err(jni_err)?,
+            .map_err(|err| jni_fail(env, err))?,
     );
     let uri = env
         .call_static_method(
@@ -207,9 +378,9 @@ fn launch_apk_installer(
                 JValue::Object(&file),
             ],
         )
-        .map_err(jni_err)?
+        .map_err(|err| jni_fail(env, err))?
         .l()
-        .map_err(jni_err)?;
+        .map_err(|err| jni_fail(env, err))?;
 
     let action = env
         .get_static_field(
@@ -217,19 +388,19 @@ fn launch_apk_installer(
             "ACTION_VIEW",
             "Ljava/lang/String;",
         )
-        .map_err(jni_err)?
+        .map_err(|err| jni_fail(env, err))?
         .l()
-        .map_err(jni_err)?;
+        .map_err(|err| jni_fail(env, err))?;
     let intent = env
         .new_object(
             "android/content/Intent",
             "(Ljava/lang/String;)V",
             &[JValue::Object(&action)],
         )
-        .map_err(jni_err)?;
+        .map_err(|err| jni_fail(env, err))?;
     let mime = JObject::from(
         env.new_string("application/vnd.android.package-archive")
-            .map_err(jni_err)?,
+            .map_err(|err| jni_fail(env, err))?,
     );
     env.call_method(
         &intent,
@@ -237,35 +408,53 @@ fn launch_apk_installer(
         "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;",
         &[JValue::Object(&uri), JValue::Object(&mime)],
     )
-    .map_err(jni_err)?;
+    .map_err(|err| jni_fail(env, err))?;
     let grant = env
         .get_static_field(
             "android/content/Intent",
             "FLAG_GRANT_READ_URI_PERMISSION",
             "I",
         )
-        .map_err(jni_err)?
+        .map_err(|err| jni_fail(env, err))?
         .i()
-        .map_err(jni_err)?;
+        .map_err(|err| jni_fail(env, err))?;
     let new_task = env
         .get_static_field("android/content/Intent", "FLAG_ACTIVITY_NEW_TASK", "I")
-        .map_err(jni_err)?
+        .map_err(|err| jni_fail(env, err))?
         .i()
-        .map_err(jni_err)?;
+        .map_err(|err| jni_fail(env, err))?;
     env.call_method(
         &intent,
         "addFlags",
         "(I)Landroid/content/Intent;",
         &[JValue::Int(grant | new_task)],
     )
-    .map_err(jni_err)?;
+    .map_err(|err| jni_fail(env, err))?;
+    let label = JObject::from(env.new_string("apk").map_err(|err| jni_fail(env, err))?);
+    let clip = env
+        .call_static_method(
+            "android/content/ClipData",
+            "newRawUri",
+            "(Ljava/lang/CharSequence;Landroid/net/Uri;)Landroid/content/ClipData;",
+            &[JValue::Object(&label), JValue::Object(&uri)],
+        )
+        .map_err(|err| jni_fail(env, err))?
+        .l()
+        .map_err(|err| jni_fail(env, err))?;
+    env.call_method(
+        &intent,
+        "setClipData",
+        "(Landroid/content/ClipData;)V",
+        &[JValue::Object(&clip)],
+    )
+    .map_err(|err| jni_fail(env, err))?;
 
     let version_class = env
         .find_class("android/os/Build$VERSION")
-        .map_err(jni_err)?;
+        .map_err(|err| jni_fail(env, err))?;
     let sdk = env
         .get_static_field(version_class, "SDK_INT", "I")
-        .map_err(jni_err)?
+        .map_err(|err| jni_fail(env, err))?
         .i()
         .unwrap_or(0);
     if sdk >= 26 {
@@ -276,14 +465,14 @@ fn launch_apk_installer(
                 "()Landroid/content/pm/PackageManager;",
                 &[],
             )
-            .map_err(jni_err)?
+            .map_err(|err| jni_fail(env, err))?
             .l()
-            .map_err(jni_err)?;
+            .map_err(|err| jni_fail(env, err))?;
         let allowed = env
             .call_method(&manager, "canRequestPackageInstalls", "()Z", &[])
-            .map_err(jni_err)?
+            .map_err(|err| jni_fail(env, err))?
             .z()
-            .map_err(jni_err)?;
+            .map_err(|err| jni_fail(env, err))?;
         if !allowed {
             let settings_action = env
                 .get_static_field(
@@ -291,19 +480,19 @@ fn launch_apk_installer(
                     "ACTION_MANAGE_UNKNOWN_APP_SOURCES",
                     "Ljava/lang/String;",
                 )
-                .map_err(jni_err)?
+                .map_err(|err| jni_fail(env, err))?
                 .l()
-                .map_err(jni_err)?;
+                .map_err(|err| jni_fail(env, err))?;
             let settings = env
                 .new_object(
                     "android/content/Intent",
                     "(Ljava/lang/String;)V",
                     &[JValue::Object(&settings_action)],
                 )
-                .map_err(jni_err)?;
+                .map_err(|err| jni_fail(env, err))?;
             let package_uri_text = JObject::from(
                 env.new_string(format!("package:{package_name}"))
-                    .map_err(jni_err)?,
+                    .map_err(|err| jni_fail(env, err))?,
             );
             let package_uri = env
                 .call_static_method(
@@ -312,34 +501,35 @@ fn launch_apk_installer(
                     "(Ljava/lang/String;)Landroid/net/Uri;",
                     &[JValue::Object(&package_uri_text)],
                 )
-                .map_err(jni_err)?
+                .map_err(|err| jni_fail(env, err))?
                 .l()
-                .map_err(jni_err)?;
+                .map_err(|err| jni_fail(env, err))?;
             env.call_method(
                 &settings,
                 "setData",
                 "(Landroid/net/Uri;)Landroid/content/Intent;",
                 &[JValue::Object(&package_uri)],
             )
-            .map_err(jni_err)?;
+            .map_err(|err| jni_fail(env, err))?;
             env.call_method(
                 activity,
                 "startActivity",
                 "(Landroid/content/Intent;)V",
                 &[JValue::Object(&settings)],
             )
-            .map_err(jni_err)?;
+            .map_err(|err| jni_fail(env, err))?;
             return Err("请先允许本应用安装未知来源应用，然后再点一次更新".to_string());
         }
     }
 
+    grant_apk_uri(env, activity, &intent, &uri, grant);
     env.call_method(
         activity,
         "startActivity",
         "(Landroid/content/Intent;)V",
         &[JValue::Object(&intent)],
     )
-    .map_err(jni_err)?;
+    .map_err(|err| jni_fail(env, err))?;
     Ok(())
 }
 

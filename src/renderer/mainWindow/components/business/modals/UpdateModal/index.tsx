@@ -96,7 +96,7 @@ export default function UpdateModal({ close, updateInfo }: UpdateModalProps) {
             await applyDownloadedRelease(path);
         } catch (err) {
             const message = err instanceof Error ? err.message : '';
-            setFailHint(message.includes('未知来源') ? message : '');
+            setFailHint(message);
             setPhase('failed');
         }
     }, [download, phase, version]);

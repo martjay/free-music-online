@@ -66,9 +66,14 @@ function applyGradleMirrors() {
     const buildSrcDir = path.join(androidDir, 'buildSrc');
     fs.mkdirSync(buildSrcDir, { recursive: true });
     const buildSrcSettings = path.join(buildSrcDir, 'settings.gradle');
-    if (!fs.existsSync(buildSrcSettings) || !fs.readFileSync(buildSrcSettings, 'utf8').includes(MIRROR_START)) {
+    if (
+        !fs.existsSync(buildSrcSettings) ||
+        !fs.readFileSync(buildSrcSettings, 'utf8').includes(MIRROR_START)
+    ) {
         const repos = MIRROR_REPOS.map((line) => `        ${line}`).join('\n');
-        const existing = fs.existsSync(buildSrcSettings) ? fs.readFileSync(buildSrcSettings, 'utf8') : '';
+        const existing = fs.existsSync(buildSrcSettings)
+            ? fs.readFileSync(buildSrcSettings, 'utf8')
+            : '';
         const header = `pluginManagement {
     repositories {
         ${MIRROR_START}
@@ -170,6 +175,21 @@ function patchNetworkSecurityConfig() {
         manifest = manifest.replace(
             '<uses-permission android:name="android.permission.INTERNET" />',
             '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
+        );
+    }
+    if (!manifest.includes('application/vnd.android.package-archive')) {
+        if (!manifest.includes('<application')) {
+            throw new Error('Could not find <application tag in AndroidManifest.xml');
+        }
+        manifest = manifest.replace(
+            '<application',
+            `<queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/vnd.android.package-archive" />
+        </intent>
+    </queries>
+    <application`,
         );
     }
     if (!manifest.includes('android:networkSecurityConfig=')) {
