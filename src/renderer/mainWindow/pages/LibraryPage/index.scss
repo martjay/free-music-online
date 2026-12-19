@@ -74,9 +74,10 @@
         font-weight: var(--font-weight-medium);
         line-height: var(--text-body-leading);
         color: var(--color-text-primary);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        overflow: visible;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        word-break: break-word;
     }
 
     &__meta {
