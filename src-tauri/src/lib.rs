@@ -1,4 +1,5 @@
 mod commands;
+mod recognize;
 
 #[cfg(desktop)]
 use commands::tray_menu::{on_tray_menu_blur, show_tray_menu};
@@ -19,6 +20,7 @@ use commands::{
     netease::*,
     open_api::*,
     qq::*,
+    recognize::*,
     system_util::*,
     taskbar_toolbar::*,
     tray_menu::tray_menu_click,
@@ -150,6 +152,9 @@ pub fn run() {
             qq_recommendations,
             qq_playlists,
             qq_playlist_songs,
+            recognize_pcm,
+            recognize_start,
+            recognize_stop,
             // Open API
             open_api_start,
             open_api_set_status,

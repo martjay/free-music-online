@@ -39,6 +39,8 @@ call :android_sign_prepare
 if errorlevel 1 goto :failed
 call :android_icons
 if errorlevel 1 goto :failed
+call :android_record_permission
+if errorlevel 1 goto :failed
 
 echo.
 if /I "%MODE%"=="aab" (
@@ -242,6 +244,14 @@ if not exist "src-tauri\gen\android\gradle\wrapper\gradle-wrapper.properties" ex
 echo Configuring Gradle download ^(China mirror + system proxy if present^)...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\android-gradle-net.ps1"
 if exist "src-tauri\gen\android\.anhe-gradle-env.cmd" call "src-tauri\gen\android\.anhe-gradle-env.cmd"
+exit /b 0
+
+:android_record_permission
+set "MANIFEST=src-tauri\gen\android\app\src\main\AndroidManifest.xml"
+if not exist "%MANIFEST%" exit /b 0
+findstr /C:"android.permission.RECORD_AUDIO" "%MANIFEST%" >nul
+if not errorlevel 1 exit /b 0
+powershell -NoProfile -Command "$p='src-tauri\gen\android\app\src\main\AndroidManifest.xml'; $t=Get-Content -LiteralPath $p -Raw; if ($t -notmatch 'RECORD_AUDIO') { $t=$t -replace '(<manifest\b[^>]*>)', ('$1'+[char]10+'    <uses-permission android:name=\"android.permission.RECORD_AUDIO\" />'+[char]10+'    <uses-permission android:name=\"android.permission.MODIFY_AUDIO_SETTINGS\" />'); Set-Content -LiteralPath $p -Value $t -Encoding UTF8 }"
 exit /b 0
 
 :android_icons

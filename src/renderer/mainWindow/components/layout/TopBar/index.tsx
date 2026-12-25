@@ -15,6 +15,7 @@ import {
     addSearchHistory,
     clearSearchHistory,
 } from '../../../common/searchHistory';
+import RecognizeButton from './RecognizeButton';
 import './index.scss';
 
 export default function TopBar() {
@@ -246,6 +247,8 @@ export default function TopBar() {
                     </div>
                 )}
             </div>
+
+            <RecognizeButton />
 
             {/* ── 右侧: 窗口控制按钮 ── */}
             <div className="l-topbar__window-controls">

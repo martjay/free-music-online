@@ -177,6 +177,12 @@ function patchNetworkSecurityConfig() {
             '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
         );
     }
+    if (!manifest.includes('android.permission.RECORD_AUDIO')) {
+        manifest = manifest.replace(
+            '<uses-permission android:name="android.permission.INTERNET" />',
+            '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
+        );
+    }
     if (!manifest.includes('application/vnd.android.package-archive')) {
         if (!manifest.includes('<application')) {
             throw new Error('Could not find <application tag in AndroidManifest.xml');
